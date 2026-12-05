@@ -196,7 +196,7 @@ function serveApp(request) {
   }
   const filePath = path.join(APP_ROOT, relative);
   if (!isInsideApp(filePath)) return new Response("Not found", { status: 404 });
-  if (extension === ".mjs") {
+  if (extension === ".mjs" || extension === ".js") {
     const body = fs.readFileSync(filePath);
     return new Response(body, { headers: { "content-type": "text/javascript; charset=utf-8" } });
   }

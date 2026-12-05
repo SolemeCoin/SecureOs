@@ -372,9 +372,12 @@ export function openMailbox(data) {
   try {
     keyError = "";
     await joinNetwork();
-  } catch {
-    keyError = "The message key could not be created. Open Messages again to retry.";
-    toast(keyError);
+  } catch (error) {
+    const detail = String(error && error.message ? error.message : "").replace(/\s+/g, " ").trim().slice(0, 160);
+    keyError = detail
+      ? `The message key could not be created. ${detail}`
+      : "The message key could not be created. Open Messages again to retry.";
+    toast("The message key could not be created.");
     render();
   }
   });
