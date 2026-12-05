@@ -1,7 +1,8 @@
-const { app, BrowserWindow, Menu, protocol, session, net, ipcMain, shell, clipboard } = require("electron");
+const { app, BrowserWindow, Menu, protocol, session, net, ipcMain, shell, clipboard, webContents } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
+const { createBrowserSeal } = require("./browser-seal");
 
 const APP_ROOT = path.resolve(__dirname, "..");
 app.setPath("userData", path.join(app.getPath("appData"), "hush"));
@@ -22,8 +23,11 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
+const browserSeal = createBrowserSeal(app);
 let mainWindow = null;
 let menuSignedIn = false;
+let sealing = false;
+let guestStarted = false;
 
 function sendMenu(command) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -109,6 +113,8 @@ function serveApp(request) {
 
 function configureGuestBrowser() {
   const guest = session.fromPartition("persist:hush-browser");
+  fs.mkdirSync(browserSeal.downloadsDir(), { recursive: true });
+  guest.setDownloadPath(browserSeal.downloadsDir());
   guest.setUserAgent(app.userAgentFallback);
   const allowedPermissions = new Set([
     "clipboard-read",
@@ -308,6 +314,193 @@ ipcMain.handle("cover-window", () => {
 ipcMain.handle("close-popups", () => {
   closePopups();
   return true;
+});
+
+function fromApp(event) {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
+}
+
+function cookieUrl(cookie) {
+  const domain = String(cookie.domain || "").replace(/^\./, "");
+  if (!domain || !/^[A-Za-z0-9.-]+$/.test(domain)) return "";
+  const cookiePath = typeof cookie.path === "string" && cookie.path.startsWith("/") ? cookie.path : "/";
+  return `${cookie.secure ? "https" : "http"}://${domain}${cookiePath}`;
+}
+
+async function collectCookies() {
+  if (!guestStarted) return [];
+  const guest = session.fromPartition("persist:hush-browser");
+  const rows = await guest.cookies.get({});
+  return rows.map((cookie) => ({
+    name: cookie.name,
+    value: cookie.value,
+    domain: cookie.domain,
+    hostOnly: cookie.hostOnly,
+    path: cookie.path,
+    secure: cookie.secure,
+    httpOnly: cookie.httpOnly,
+    session: cookie.session,
+    expirationDate: cookie.expirationDate,
+    sameSite: cookie.sameSite,
+    partitionKey: cookie.partitionKey,
+  }));
+}
+
+async function restoreCookies(cookies) {
+  if (!Array.isArray(cookies) || !cookies.length) return;
+  const guest = session.fromPartition("persist:hush-browser");
+  for (const cookie of cookies) {
+    try {
+      const url = cookieUrl(cookie);
+      if (!url || !cookie.name) continue;
+      const details = {
+        url,
+        name: String(cookie.name),
+        value: String(cookie.value || ""),
+        path: cookie.path || "/",
+        secure: Boolean(cookie.secure),
+        httpOnly: Boolean(cookie.httpOnly),
+        sameSite: cookie.sameSite || "unspecified",
+      };
+      if (!cookie.hostOnly && cookie.domain) details.domain = cookie.domain;
+      if (!cookie.session && typeof cookie.expirationDate === "number") details.expirationDate = cookie.expirationDate;
+      if (cookie.partitionKey) details.partitionKey = cookie.partitionKey;
+      await guest.cookies.set(details);
+    } catch {
+      /* Skip a cookie the browser will not store. */
+    }
+  }
+}
+
+async function releaseGuest() {
+  closePopups();
+  for (const contents of webContents.getAllWebContents()) {
+    if (contents.getType() === "webview") {
+      try {
+        contents.destroy();
+      } catch {
+        /* The page is already closing. */
+      }
+    }
+  }
+  if (!guestStarted) return;
+  const guest = session.fromPartition("persist:hush-browser");
+  await guest.flushStorageData();
+  await guest.cookies.flushStore();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
+function requestSealedState() {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(""), 2000);
+    ipcMain.once("sealed-state-flush", (event, json) => {
+      clearTimeout(timer);
+      if (!fromApp(event)) {
+        resolve("");
+        return;
+      }
+      resolve(typeof json === "string" ? json : "");
+    });
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      clearTimeout(timer);
+      resolve("");
+      return;
+    }
+    mainWindow.webContents.send("flush-sealed-state");
+  });
+}
+
+ipcMain.handle("set-browser-key", (event, rawKey) => {
+  if (!fromApp(event)) return false;
+  browserSeal.setKey(rawKey);
+  return true;
+});
+
+ipcMain.handle("begin-private-session", async (event) => {
+  if (!fromApp(event)) throw new Error("Not signed in.");
+  const opened = await browserSeal.begin();
+  if (!opened.already && !guestStarted) {
+    configureGuestBrowser();
+    guestStarted = true;
+    browserSeal.setSessionLive(true);
+    await restoreCookies(opened.cookies);
+    if (!opened.hadSeal) {
+      const guest = session.fromPartition("persist:hush-browser");
+      await guest.flushStorageData();
+      await guest.cookies.flushStore();
+      const cookies = await collectCookies();
+      await browserSeal.sealProfile(cookies.length ? cookies : opened.cookies, { keepPlain: true });
+    }
+  }
+  return { already: Boolean(opened.already), state: opened.state || "" };
+});
+
+ipcMain.handle("write-browser-state", async (event, json) => {
+  if (!fromApp(event)) return false;
+  await browserSeal.writeState(json);
+  return true;
+});
+
+ipcMain.handle("seal-browser", async (event, stateJson, options) => {
+  if (!fromApp(event)) return false;
+  if (sealing) return false;
+  const opts = options && typeof options === "object" ? options : {};
+  sealing = true;
+  try {
+    if (typeof stateJson === "string") await browserSeal.writeState(stateJson);
+    const cookies = await collectCookies();
+    if (opts.keepPlain) {
+      if (guestStarted) {
+        const guest = session.fromPartition("persist:hush-browser");
+        await guest.flushStorageData();
+        await guest.cookies.flushStore();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    } else {
+      await releaseGuest();
+    }
+    await browserSeal.sealProfile(cookies, { keepPlain: Boolean(opts.keepPlain) });
+    if (opts.keepPlain) {
+      sealing = false;
+      return true;
+    }
+    browserSeal.clearKey();
+    guestStarted = false;
+    if (opts.relaunch === false) {
+      sealing = false;
+      return true;
+    }
+    if (opts.hidden) fs.writeFileSync(path.join(app.getPath("userData"), "start-hidden"), "1");
+    app.relaunch();
+    app.exit(0);
+    return true;
+  } catch (error) {
+    sealing = false;
+    console.error(error);
+    throw new Error("Could not encrypt browser data.");
+  }
+});
+
+ipcMain.handle("relaunch-app", (event) => {
+  if (!fromApp(event)) return false;
+  app.relaunch();
+  app.exit(0);
+  return true;
+});
+
+ipcMain.handle("wipe-browser", async (event) => {
+  if (!fromApp(event)) return false;
+  sealing = true;
+  try {
+    await releaseGuest();
+    guestStarted = false;
+    await browserSeal.wipeFiles();
+    app.relaunch();
+    app.exit(0);
+    return true;
+  } finally {
+    sealing = false;
+  }
 });
 
 const BLOCKED_HOSTS = new Set([
@@ -834,7 +1027,13 @@ function createWindow() {
   mainWindow.webContents.on("did-fail-load", (_event, code, description, url) => {
     console.error(`Notes failed to load ${url}: ${code} ${description}`);
   });
-  mainWindow.once("ready-to-show", () => mainWindow.show());
+  const hiddenFlag = path.join(app.getPath("userData"), "start-hidden");
+  const startHidden = fs.existsSync(hiddenFlag);
+  if (startHidden) fs.rmSync(hiddenFlag, { force: true });
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.show();
+    if (startHidden) mainWindow.minimize();
+  });
   mainWindow.on("close", () => closePopups());
   mainWindow.on("closed", () => {
     mainWindow = null;
@@ -857,10 +1056,34 @@ if (!singleInstance) {
   });
 
   app.whenReady().then(() => {
+    browserSeal.prepareStorage();
     protocol.handle("hush", serveApp);
-    configureGuestBrowser();
     installMenu();
     createWindow();
+  });
+
+  app.on("before-quit", (event) => {
+    if (sealing || !browserSeal.hasKey()) return;
+    event.preventDefault();
+    sealing = true;
+    void (async () => {
+      try {
+        const json = await requestSealedState();
+        if (json) await browserSeal.writeState(json);
+        const cookies = await collectCookies();
+        await releaseGuest();
+        await browserSeal.sealProfile(cookies, { keepPlain: false });
+        browserSeal.clearKey();
+        guestStarted = false;
+        app.exit(0);
+      } catch (error) {
+        sealing = false;
+        console.error(error);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("app-notice", "Could not encrypt browser data, so Notes stayed open.");
+        }
+      }
+    })();
   });
 
   app.on("window-all-closed", () => app.quit());

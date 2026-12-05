@@ -46,8 +46,15 @@ let panelName = "bookmarks";
 let progressTimer = 0;
 let dragTabId = 0;
 const downloads = [];
+const browserData = {
+  bookmarks: [],
+  history: [],
+  rememberHistory: true,
+  blockContent: true,
+};
+let persistBrowser = () => {};
 
-function loadList(key) {
+function readStoredList(key) {
   try {
     const parsed = JSON.parse(localStorage.getItem(key) || "[]");
     return Array.isArray(parsed) ? parsed : [];
@@ -56,8 +63,17 @@ function loadList(key) {
   }
 }
 
+function loadList(key) {
+  if (key === "hush.bookmarks") return browserData.bookmarks;
+  if (key === "hush.history") return browserData.history;
+  return [];
+}
+
 function saveList(key, items) {
-  localStorage.setItem(key, JSON.stringify(items.slice(0, 400)));
+  const next = items.slice(0, 400);
+  if (key === "hush.bookmarks") browserData.bookmarks = next;
+  else if (key === "hush.history") browserData.history = next;
+  persistBrowser();
 }
 
 function loadBookmarks() {
@@ -69,7 +85,48 @@ function loadHistory() {
 }
 
 function rememberHistory() {
-  return localStorage.getItem("hush.rememberHistory") !== "0";
+  return browserData.rememberHistory !== false;
+}
+
+export function setBrowserPersist(save) {
+  persistBrowser = typeof save === "function" ? save : () => {};
+}
+
+export function exportBrowserState() {
+  return {
+    bookmarks: browserData.bookmarks,
+    history: browserData.history,
+    rememberHistory: browserData.rememberHistory !== false,
+    blockContent: browserData.blockContent !== false,
+  };
+}
+
+export function legacyBrowserState() {
+  return {
+    bookmarks: readStoredList("hush.bookmarks"),
+    history: readStoredList("hush.history"),
+    rememberHistory: localStorage.getItem("hush.rememberHistory") !== "0",
+    blockContent: localStorage.getItem("hush.blockContent") !== "0",
+  };
+}
+
+export function clearLegacyBrowserStorage() {
+  localStorage.removeItem("hush.bookmarks");
+  localStorage.removeItem("hush.history");
+  localStorage.removeItem("hush.rememberHistory");
+  localStorage.removeItem("hush.blockContent");
+}
+
+export function importBrowserState(data) {
+  browserData.bookmarks = Array.isArray(data?.bookmarks) ? data.bookmarks.slice(0, 400) : [];
+  browserData.history = Array.isArray(data?.history) ? data.history.slice(0, 400) : [];
+  browserData.rememberHistory = data?.rememberHistory !== false;
+  browserData.blockContent = data?.blockContent !== false;
+  if (!$("bookmark-bar")) return;
+  renderBookmarkBar();
+  renderBookmarkTiles();
+  if (wired) void applyContentBlocker();
+  if (wired && !$("browser-panel").hidden) renderPanel();
 }
 
 function hidePopups() {
@@ -331,7 +388,7 @@ function openMenu(menu, x, y, actions) {
 }
 
 function contentBlocking() {
-  return localStorage.getItem("hush.blockContent") !== "0";
+  return browserData.blockContent !== false;
 }
 
 function applyContentBlocker() {
@@ -339,8 +396,9 @@ function applyContentBlocker() {
 }
 
 function toggleContentBlocker() {
-  localStorage.setItem("hush.blockContent", contentBlocking() ? "0" : "1");
+  browserData.blockContent = !contentBlocking();
   void applyContentBlocker();
+  persistBrowser();
   toast(contentBlocking() ? "Ads and trackers are blocked." : "Ads and trackers are allowed.");
 }
 
@@ -497,7 +555,10 @@ function renderPanel() {
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = rememberHistory();
-    box.addEventListener("change", () => localStorage.setItem("hush.rememberHistory", box.checked ? "1" : "0"));
+    box.addEventListener("change", () => {
+      browserData.rememberHistory = box.checked;
+      persistBrowser();
+    });
     const text = document.createElement("span");
     text.textContent = "Remember pages on this computer";
     memory.append(box, text);
@@ -555,7 +616,7 @@ function removeBookmark(url) {
 function renderDownloads(body) {
   if (!downloads.length) {
     const note = document.createElement("p");
-    note.textContent = "Downloads land in your Downloads folder and show up here.";
+    note.textContent = "Downloads stay in this app and are encrypted when you lock or quit.";
     body.append(note);
     return;
   }
@@ -1099,7 +1160,7 @@ function handleShortcut(name) {
   }
 }
 
-export function suspendBrowser() {
+function dropTabs() {
   closeFind();
   hidePopups();
   finishProgress();
@@ -1109,8 +1170,21 @@ export function suspendBrowser() {
     tab.frame.remove();
   }
   activeId = 0;
+}
+
+export function suspendBrowser() {
+  dropTabs();
   if (wired) createTab("", false);
   showLibraryMode();
+}
+
+export function closeBrowser() {
+  dropTabs();
+  if (wired) showLibraryMode();
+}
+
+export function reopenBrowser() {
+  if (wired && !tabs.length) createTab("", false);
 }
 
 async function saveRemoteVideo(tab, url) {
@@ -1337,4 +1411,5 @@ export function wireBrowser(notify, addImage, allowSave) {
   createTab("", false);
   renderBookmarkBar();
   renderBookmarkTiles();
+  void applyContentBlocker();
 }

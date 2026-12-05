@@ -6,7 +6,9 @@ import {
   decryptBytes,
   decryptJson,
   deriveKey,
+  deriveRawKey,
   encryptBytes,
+  importAesKey,
   encryptJson,
   keyUnlocks,
   packIvs,
@@ -30,7 +32,17 @@ import {
   writeChunk,
 } from "./db.js";
 import { importBackupBody, readBackupHeader, writeBackupFile } from "./backup.js";
-import { suspendBrowser, wireBrowser } from "./browser.js";
+import {
+  clearLegacyBrowserStorage,
+  closeBrowser,
+  exportBrowserState,
+  importBrowserState,
+  legacyBrowserState,
+  reopenBrowser,
+  setBrowserPersist,
+  suspendBrowser,
+  wireBrowser,
+} from "./browser.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -142,25 +154,118 @@ function syncMenu() {
 let notes = [];
 let noteId = "";
 let noteSaveTimer = 0;
+let sealTimer = 0;
+let browserWarning = "";
 
 function blankNote() {
   return { id: crypto.randomUUID(), title: "", body: "", updated: Date.now() };
 }
 
-function readNotes() {
+function blankWelcome() {
+  return { id: crypto.randomUUID(), title: "Welcome", body: "Write something here.", updated: Date.now() };
+}
+
+function noteIsPlaceholder(note) {
+  const title = String(note?.title || "");
+  const body = String(note?.body || "");
+  return (!title || title === "Welcome") && (!body || body === "Write something here.");
+}
+
+function readLegacyNotes() {
   try {
     const parsed = JSON.parse(localStorage.getItem(NOTES_KEY) || "[]");
-    if (Array.isArray(parsed)) {
-      return parsed.filter((note) => note && typeof note.id === "string");
-    }
+    if (Array.isArray(parsed)) return parsed.filter((note) => note && typeof note.id === "string");
   } catch {
-    /* Start with a blank page. */
+    /* The encrypted copy is the one that counts. */
   }
   return [];
 }
 
+function captureNoteFields() {
+  const current = notes.find((note) => note.id === noteId);
+  const title = $("note-title");
+  const body = $("note-body");
+  if (!current || !title || !body) return;
+  current.title = title.value;
+  current.body = body.value;
+  current.updated = Date.now();
+}
+
+function clearLegacyAppStorage() {
+  localStorage.removeItem(NOTES_KEY);
+  clearLegacyBrowserStorage();
+}
+
+function sealedPayload() {
+  captureNoteFields();
+  return JSON.stringify({ notes, browser: exportBrowserState() });
+}
+
+function scheduleSealedSave() {
+  if (!state.mediaKey || !window.hushDesktop?.writeBrowserState) return;
+  clearTimeout(sealTimer);
+  sealTimer = window.setTimeout(() => {
+    void saveSealedNow();
+  }, 250);
+}
+
+async function saveSealedNow(capture = true) {
+  if (!state.mediaKey || !window.hushDesktop?.writeBrowserState) return;
+  clearTimeout(sealTimer);
+  clearTimeout(noteSaveTimer);
+  if (capture) captureNoteFields();
+  await window.hushDesktop.writeBrowserState(JSON.stringify({ notes, browser: exportBrowserState() }));
+}
+
 function writeNotes() {
-  localStorage.setItem(NOTES_KEY, JSON.stringify(notes));
+  scheduleSealedSave();
+}
+
+async function applySealedState(rawText) {
+  let data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = null;
+    }
+  }
+  const legacyNotes = readLegacyNotes();
+  const legacyBrowser = legacyBrowserState();
+  const sealedNotes = Array.isArray(data?.notes) ? data.notes.filter((note) => note && typeof note.id === "string") : [];
+  const draft = notes.some((note) => !noteIsPlaceholder(note));
+  if (sealedNotes.length) notes = sealedNotes;
+  else if (!rawText && legacyNotes.length) notes = legacyNotes;
+  else if (!draft) notes = [blankWelcome()];
+  noteId = notes[0] ? notes[0].id : "";
+  importBrowserState(rawText ? data?.browser || {} : legacyBrowser);
+  const hadLegacy = Boolean(
+    legacyNotes.length
+    || legacyBrowser.bookmarks.length
+    || legacyBrowser.history.length
+    || localStorage.getItem(NOTES_KEY) !== null
+    || localStorage.getItem("hush.rememberHistory") !== null
+    || localStorage.getItem("hush.blockContent") !== null
+  );
+  clearLegacyAppStorage();
+  if (!rawText && hadLegacy) await saveSealedNow(false);
+  renderNotes();
+}
+
+function ensureBrowser() {
+  wireBrowser(toastMessage, addBrowserPhoto, () => Boolean(state.ready && state.mediaKey));
+}
+
+async function openBrowserWithKey(raw) {
+  if (!window.hushDesktop?.beginPrivateSession) return;
+  await window.hushDesktop.setBrowserKey(raw);
+  const opened = await window.hushDesktop.beginPrivateSession();
+  if (opened?.already) {
+    await window.hushDesktop.sealBrowser(sealedPayload(), { relaunch: false, keepPlain: true });
+    return;
+  }
+  await applySealedState(opened?.state || "");
+  ensureBrowser();
 }
 
 function noteLabel(note) {
@@ -220,11 +325,7 @@ function deleteCurrentNote() {
 }
 
 function rememberNote() {
-  const current = notes.find((note) => note.id === noteId);
-  if (!current) return;
-  current.title = $("note-title").value;
-  current.body = $("note-body").value;
-  current.updated = Date.now();
+  captureNoteFields();
   writeNotes();
   renderNotes();
 }
@@ -236,12 +337,8 @@ function queueNoteSave() {
 
 function openNotes() {
   if (!notes.length) {
-    notes = readNotes();
-    if (!notes.length) {
-      notes = [{ id: crypto.randomUUID(), title: "Welcome", body: "Write something here.", updated: Date.now() }];
-    }
+    notes = [blankWelcome()];
     noteId = notes[0].id;
-    writeNotes();
   }
   show(desk);
   renderNotes();
@@ -526,27 +623,31 @@ function revokeEntry(entry) {
   if (entry?.thumbUrl) URL.revokeObjectURL(entry.thumbUrl);
 }
 
-function lockVault(silent) {
+async function lockVault(silent, hidden) {
   if (state.critical) {
     if (!silent) toastMessage("Wait until the current encryption step finishes.");
     return;
   }
-  state.session += 1;
-  state.ready = false;
-  state.mediaKey = null;
-  for (const entry of state.items.values()) revokeEntry(entry);
-  state.items.clear();
-  closeViewer();
-  $("unlock-password").value = "";
-  $("search").value = "";
-  state.query = "";
-  state.album = "";
-  stopSlideshow();
-  resetViewTransform();
-  clearBusy();
-  openNotes();
-  window.hushDesktop?.closePopups?.();
-  armIdle();
+  if (!state.mediaKey) {
+    openNotes();
+    return;
+  }
+  state.critical = true;
+  clearTimeout(state.idleTimer);
+  setBusy("Locking", "Encrypting browser data", null);
+  try {
+    closeBrowser();
+    await window.hushDesktop?.closePopups?.();
+    const sealed = await window.hushDesktop?.sealBrowser?.(sealedPayload(), { hidden: hidden === true });
+    if (sealed === false) throw new Error("Could not encrypt browser data.");
+  } catch {
+    state.critical = false;
+    clearBusy();
+    if (!silent) toastMessage("Could not encrypt browser data. Still signed in.");
+    ensureBrowser();
+    reopenBrowser();
+    armIdle();
+  }
 }
 
 function armIdle() {
@@ -561,7 +662,8 @@ function bumpIdle() {
 
 async function createVault(password) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await deriveKey(password, salt, ITERATIONS);
+  const raw = await deriveRawKey(password, salt, ITERATIONS);
+  const key = await importAesKey(raw);
   const sealed = await encryptBytes(key, verifierPlaintext());
   const meta = {
     v: 1,
@@ -578,20 +680,40 @@ async function createVault(password) {
   state.mediaKey = key;
   state.ready = true;
   state.items = new Map();
+  try {
+    await openBrowserWithKey(raw);
+  } catch {
+    browserWarning = "Saved browser data could not be opened. Files are still available.";
+  } finally {
+    raw.fill(0);
+  }
   show(library);
   renderLibrary();
   armIdle();
+  if (browserWarning) {
+    toastMessage(browserWarning);
+    browserWarning = "";
+  }
 }
 
 async function unlockVault(password) {
   setBusy("Signing in", "", null);
-  const key = await deriveKey(password, state.meta.salt, state.meta.iterations);
+  const raw = await deriveRawKey(password, state.meta.salt, state.meta.iterations);
+  const key = await importAesKey(raw);
   const ok = await keyUnlocks(key, state.meta);
   if (!ok) {
+    raw.fill(0);
     clearBusy();
     return "bad";
   }
   state.mediaKey = key;
+  try {
+    await openBrowserWithKey(raw);
+  } catch {
+    browserWarning = "Saved browser data could not be opened. Files are still available.";
+  } finally {
+    raw.fill(0);
+  }
   state.ready = false;
   state.session += 1;
   await askPersistentStorage();
@@ -603,6 +725,9 @@ async function unlockVault(password) {
     for (const entry of state.items.values()) revokeEntry(entry);
     state.items.clear();
     clearBusy();
+    if (window.hushDesktop?.sealBrowser) {
+      await window.hushDesktop.sealBrowser(sealedPayload(), {}).catch(() => {});
+    }
     throw error;
   }
   if (state.mediaKey !== key) {
@@ -615,6 +740,10 @@ async function unlockVault(password) {
   renderLibrary();
   armIdle();
   scheduleHashBackfill(state.session, key);
+  if (browserWarning) {
+    toastMessage(browserWarning);
+    browserWarning = "";
+  }
   return "ok";
 }
 
@@ -991,17 +1120,16 @@ function setZoom(next) {
   paintViewTransform();
 }
 
-function lockAndHide() {
+async function lockAndHide() {
   if (state.critical) {
     toastMessage("Wait until the current encryption step finishes.");
     return;
   }
-  if (state.mediaKey) lockVault(true);
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      window.hushDesktop?.coverWindow?.();
-    });
-  });
+  if (state.mediaKey) {
+    await lockVault(true, true);
+    return;
+  }
+  window.hushDesktop?.coverWindow?.();
 }
 
 function videoFileName(filename, type) {
@@ -1493,13 +1621,16 @@ async function changePassword() {
     state.critical = true;
     try {
       setBusy("Checking password", "", null);
-      const oldKey = await deriveKey(values.current, state.meta.salt, state.meta.iterations);
+      const oldRaw = await deriveRawKey(values.current, state.meta.salt, state.meta.iterations);
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const newRaw = await deriveRawKey(values.next, salt, ITERATIONS);
+      try {
+      const oldKey = await importAesKey(oldRaw);
       if (!(await keyUnlocks(oldKey, state.meta))) {
         toastMessage("Wrong password.");
         return;
       }
-      const salt = crypto.getRandomValues(new Uint8Array(16));
-      const newKey = await deriveKey(values.next, salt, ITERATIONS);
+      const newKey = await importAesKey(newRaw);
       const sealedVerifier = await encryptBytes(newKey, verifierPlaintext());
       const records = await listItems();
       const nextRecords = [];
@@ -1547,7 +1678,30 @@ async function changePassword() {
         verifierCt: sealedVerifier.ct,
         created: state.meta.created || Date.now(),
       };
-      await commitVault(meta, nextRecords);
+      let browserResealed = false;
+      if (window.hushDesktop?.sealBrowser) {
+        await window.hushDesktop.setBrowserKey(newRaw);
+        closeBrowser();
+        await window.hushDesktop.closePopups?.();
+        try {
+          await window.hushDesktop.sealBrowser(sealedPayload(), { relaunch: false, keepPlain: true });
+          browserResealed = true;
+        } catch (error) {
+          await window.hushDesktop.setBrowserKey(oldRaw);
+          reopenBrowser();
+          throw error;
+        }
+      }
+      try {
+        await commitVault(meta, nextRecords);
+      } catch (error) {
+        if (browserResealed && window.hushDesktop?.sealBrowser) {
+          await window.hushDesktop.setBrowserKey(oldRaw);
+          await window.hushDesktop.sealBrowser(sealedPayload(), { relaunch: false, keepPlain: true }).catch(() => {});
+        }
+        reopenBrowser();
+        throw error;
+      }
       for (let i = 0; i < records.length; i += 1) {
         await deleteGeneration(records[i].id, records[i].gen);
         const entry = state.items.get(records[i].id);
@@ -1555,7 +1709,12 @@ async function changePassword() {
       }
       state.meta = meta;
       state.mediaKey = newKey;
+      reopenBrowser();
       toastMessage("Password changed. The files were re-encrypted.");
+      } finally {
+        oldRaw.fill(0);
+        newRaw.fill(0);
+      }
     } catch (error) {
       toastMessage(error.message || "Could not change the password. The old password still works.");
     } finally {
@@ -1667,6 +1826,11 @@ async function importBackup(replace) {
     try {
       setBusy("Reading backup", "", null);
       const parsed = await readBackupHeader(file);
+      if (state.mediaKey && window.hushDesktop?.sealBrowser) {
+        closeBrowser();
+        await window.hushDesktop.closePopups?.();
+        await window.hushDesktop.sealBrowser(sealedPayload(), { relaunch: false });
+      }
       await wipeAll();
       state.mediaKey = null;
       for (const entry of state.items.values()) revokeEntry(entry);
@@ -1679,6 +1843,10 @@ async function importBackup(replace) {
       await commitVault(loaded.meta, loaded.records);
       state.meta = loaded.meta;
       clearBusy();
+      if (window.hushDesktop?.relaunchApp) {
+        await window.hushDesktop.relaunchApp();
+        return;
+      }
       openNotes();
       toastMessage("Backup imported. Sign in from the File menu with the same password.");
     } catch (error) {
@@ -1696,7 +1864,7 @@ async function importBackup(replace) {
 async function destroyLibrary() {
   const values = await prompt({
     title: "Erase everything?",
-    body: "This permanently deletes the encrypted files stored in this app. A backup file on disk is not deleted.",
+      body: "This permanently deletes the encrypted files and saved browser data in this app. A backup file on disk is not deleted.",
     confirmText: "Erase",
     danger: true,
     fields: [
@@ -1721,6 +1889,10 @@ async function destroyLibrary() {
     try {
       setBusy("Erasing", "", null);
       await wipeAll();
+      if (window.hushDesktop?.wipeBrowser) {
+        await window.hushDesktop.wipeBrowser();
+        return;
+      }
       state.meta = null;
       state.mediaKey = null;
       state.session += 1;
@@ -1729,6 +1901,8 @@ async function destroyLibrary() {
       closeViewer();
       openNotes();
       toastMessage("Files removed from this app.");
+    } catch (error) {
+      toastMessage(error.message || "Could not erase everything.");
     } finally {
       state.critical = false;
       clearBusy();
@@ -2051,7 +2225,7 @@ function wire() {
     document.addEventListener(type, bumpIdle, { passive: true });
   }
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && settings.lockOnHide) lockVault(true);
+    if (document.hidden && settings.lockOnHide) void lockVault(true, true);
   });
 
   let dragDepth = 0;
@@ -2081,7 +2255,11 @@ function wire() {
     });
   });
 
-  wireBrowser(toastMessage, addBrowserPhoto, () => Boolean(state.ready && state.mediaKey));
+  setBrowserPersist(() => scheduleSealedSave());
+  window.hushDesktop?.onFlushState?.(() => {
+    window.hushDesktop.flushStateDone(state.mediaKey ? sealedPayload() : "");
+  });
+  window.hushDesktop?.onNotice?.((text) => toastMessage(text));
   window.hushDesktop?.onLibraryDownload?.((payload) => void importLibraryDownload(payload));
   $("note-new").addEventListener("click", createNote);
   $("note-title").addEventListener("input", queueNoteSave);
@@ -2093,11 +2271,11 @@ function wire() {
     else if (command === "lock") lockVault(false);
     else if (command === "show-notes") openNotes();
     else if (command === "show-files" && state.mediaKey) show(library);
-    else if (command === "show-browser" && state.mediaKey) {
+    else if (command === "show-browser" && state.mediaKey && !$("mode-browser").hidden) {
       show(library);
       $("mode-browser").click();
     } else if (command === "about") {
-      toastMessage("Notes keeps what you write on this computer.");
+      toastMessage("Notes keeps what you write on this computer. It is encrypted when you lock or quit.");
     }
   });
   window.hushDesktop?.onShortcut?.((name) => {
@@ -2106,7 +2284,7 @@ function wire() {
   if (window.hushDesktop?.onDownload) {
     window.hushDesktop.onDownload((item) => {
       if (!state.mediaKey || !item || item.state !== "completed") return;
-      toastMessage(`Downloaded ${item.filename}. Save it into Notes from this computer if you want to keep it here.`);
+      toastMessage(`Downloaded ${item.filename}. It stays in this app and is encrypted when you lock or quit.`);
     });
   }
 }

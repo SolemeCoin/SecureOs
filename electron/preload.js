@@ -78,6 +78,41 @@ contextBridge.exposeInMainWorld("hushDesktop", {
   setContentBlocker(enabled) {
     return ipcRenderer.invoke("set-content-blocker", enabled !== false);
   },
+  setBrowserKey(rawKey) {
+    return ipcRenderer.invoke("set-browser-key", rawKey);
+  },
+  beginPrivateSession() {
+    return ipcRenderer.invoke("begin-private-session");
+  },
+  writeBrowserState(json) {
+    return ipcRenderer.invoke("write-browser-state", json);
+  },
+  sealBrowser(json, options) {
+    return ipcRenderer.invoke("seal-browser", json, options && typeof options === "object" ? options : {});
+  },
+  wipeBrowser() {
+    return ipcRenderer.invoke("wipe-browser");
+  },
+  relaunchApp() {
+    return ipcRenderer.invoke("relaunch-app");
+  },
+  onFlushState(callback) {
+    if (typeof callback !== "function") return () => {};
+    const listener = () => callback();
+    ipcRenderer.on("flush-sealed-state", listener);
+    return () => ipcRenderer.removeListener("flush-sealed-state", listener);
+  },
+  flushStateDone(json) {
+    ipcRenderer.send("sealed-state-flush", typeof json === "string" ? json : "");
+  },
+  onNotice(callback) {
+    if (typeof callback !== "function") return () => {};
+    const listener = (_event, text) => {
+      if (typeof text === "string") callback(text);
+    };
+    ipcRenderer.on("app-notice", listener);
+    return () => ipcRenderer.removeListener("app-notice", listener);
+  },
   forgetSite(pageUrl) {
     return ipcRenderer.invoke("forget-site", pageUrl);
   },

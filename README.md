@@ -6,9 +6,9 @@ The window title stays **Notes**. Sign-in is **File → Sign in…**. After sign
 
 ## What it stores
 
-- Notes are ordinary text in this app, kept on this computer.
-- Files are encrypted with AES-GCM before they are written. The key is derived from the password with PBKDF2 and is never stored. A lost password cannot be recovered.
-- The built-in browser keeps its own bookmarks, history, and site data, separate from the encrypted files.
+- Notes, bookmarks, history, cookies, site data, and downloads are encrypted with AES-GCM when you lock or quit. The key is derived from the password with PBKDF2 and is never stored. A lost password cannot be recovered.
+- While you are signed in, the browser keeps a working copy so pages can load. Lock or quit to encrypt it again.
+- Saved files use the same password. The browser's working copy is separate from those files, and both are encrypted at rest.
 
 Encrypted files for this app live in:
 

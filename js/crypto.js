@@ -79,6 +79,31 @@ export async function deriveKey(password, salt, iterations = ITERATIONS) {
   );
 }
 
+export async function deriveRawKey(password, salt, iterations = ITERATIONS) {
+  const material = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password.normalize("NFKC")),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: asBytes(salt),
+      iterations,
+      hash: "SHA-256",
+    },
+    material,
+    256
+  );
+  return new Uint8Array(bits);
+}
+
+export async function importAesKey(raw) {
+  return crypto.subtle.importKey("raw", asBytes(raw), "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
 export async function encryptBytes(key, plain) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(
