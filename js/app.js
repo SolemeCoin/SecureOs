@@ -2281,7 +2281,7 @@ function wire() {
   });
 
   setBrowserPersist(() => scheduleSealedSave());
-  wireMessages(toastMessage, () => scheduleSealedSave());
+  wireMessages(toastMessage, () => scheduleSealedSave(), prompt);
   window.hushDesktop?.onFlushState?.(() => {
     window.hushDesktop.flushStateDone(state.mediaKey ? sealedPayload() : "");
   });

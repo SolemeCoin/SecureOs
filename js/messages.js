@@ -8,6 +8,7 @@ const $ = (id) => document.getElementById(id);
 
 let toast = () => {};
 let persist = () => {};
+let confirmReset = null;
 let wired = false;
 let secret = "";
 let selfId = "";
@@ -377,6 +378,51 @@ export function stopMessages() {
   });
 }
 
+let resetting = false;
+
+async function resetKey() {
+  if (resetting) return;
+  resetting = true;
+  try {
+    if (typeof confirmReset === "function") {
+      const values = await confirmReset({
+        title: "Delete chats and create a new key?",
+        body: "Every contact and message on this computer is removed. The old key stops working. People will need the new key to reach you.",
+        confirmText: "Delete and create",
+        danger: true,
+      });
+      if (!values) return;
+    }
+    await enqueueNet(async () => {
+      const { createUserIdentity, exportUserIdentity } = await import("trystero");
+      const next = await createUserIdentity();
+      secret = exportUserIdentity(next);
+      identity = next;
+      selfId = next.userId;
+      contacts = [];
+      threads = {};
+      activeUser = "";
+      networkProblem = false;
+      const body = $("msg-body");
+      const keyField = $("msg-key");
+      const nameField = $("msg-name");
+      if (body) body.value = "";
+      if (keyField) keyField.value = "";
+      if (nameField) nameField.value = "";
+      remember();
+      render();
+      try {
+        await joinNetwork();
+      } catch {
+        /* The new key is saved even if the network is down. */
+      }
+      toast("Chats deleted. This is your new key.");
+    });
+  } finally {
+    resetting = false;
+  }
+}
+
 function sendActive(text) {
   const body = String(text || "").trim().slice(0, MAX_TEXT);
   if (!activeUser || !isContact(activeUser) || !body) return;
@@ -395,12 +441,16 @@ function sendActive(text) {
   void deliver(activeUser, item);
 }
 
-export function wireMessages(notify, save) {
+export function wireMessages(notify, save, confirm) {
   if (wired) return;
   wired = true;
   if (typeof notify === "function") toast = notify;
   if (typeof save === "function") persist = save;
+  if (typeof confirm === "function") confirmReset = confirm;
   $("mode-messages")?.addEventListener("click", showMessagesMode);
+  $("msg-reset")?.addEventListener("click", () => {
+    void resetKey();
+  });
   $("msg-copy")?.addEventListener("click", async () => {
     if (!selfId) return;
     try {
