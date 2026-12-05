@@ -911,6 +911,13 @@ input:focus, select:focus, button:focus-visible {
   padding: 16px;
 }
 #busy { z-index: 40; }
+#busy.is-solid { background: var(--bg); }
+body.is-locking #library,
+body.is-locking #viewer,
+body.is-locking webview {
+  display: none !important;
+  visibility: hidden !important;
+}
 .spinner {
   width: 28px;
   height: 28px;

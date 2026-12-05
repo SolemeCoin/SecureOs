@@ -1167,9 +1167,12 @@ function dropTabs() {
   closed.length = 0;
   while (tabs.length) {
     const tab = tabs.pop();
+    tab.frame.style.display = "none";
     tab.frame.remove();
   }
   activeId = 0;
+  const browserView = $("browser-view");
+  if (browserView) browserView.hidden = true;
 }
 
 export function suspendBrowser() {
@@ -1180,7 +1183,6 @@ export function suspendBrowser() {
 
 export function closeBrowser() {
   dropTabs();
-  if (wired) showLibraryMode();
 }
 
 export function reopenBrowser() {
