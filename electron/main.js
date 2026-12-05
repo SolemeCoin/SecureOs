@@ -1,0 +1,658 @@
+const { app, BrowserWindow, Menu, protocol, session, net, ipcMain, shell, clipboard } = require("electron");
+const fs = require("fs");
+const path = require("path");
+const { pathToFileURL } = require("url");
+
+const APP_ROOT = path.resolve(__dirname, "..");
+app.setPath("userData", path.join(app.getPath("appData"), "hush"));
+app.setName("Notes");
+const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js", ".svg", ".png", ".webp", ".ico"]);
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "hush",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+
+let mainWindow = null;
+let menuSignedIn = false;
+
+function sendMenu(command) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("menu-command", command);
+}
+
+function installMenu() {
+  const signedIn = menuSignedIn;
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: "File",
+        submenu: [
+          { label: "New note", accelerator: "CmdOrCtrl+N", click: () => sendMenu("new-note") },
+          { label: "Delete note", click: () => sendMenu("delete-note") },
+          { type: "separator" },
+          { label: "Sign in…", visible: !signedIn, click: () => sendMenu("sign-in") },
+          { label: "Lock", visible: signedIn, click: () => sendMenu("lock") },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
+      {
+        label: "Edit",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+      {
+        label: "View",
+        submenu: [
+          { label: "Notes", click: () => sendMenu("show-notes") },
+          { label: "Files", enabled: signedIn, click: () => sendMenu("show-files") },
+          { label: "Browser", enabled: signedIn, click: () => sendMenu("show-browser") },
+        ],
+      },
+      {
+        label: "Help",
+        submenu: [{ label: "About Notes", click: () => sendMenu("about") }],
+      },
+    ])
+  );
+}
+
+ipcMain.handle("set-menu-mode", (_event, mode) => {
+  menuSignedIn = mode === "signed-in";
+  installMenu();
+  return true;
+});
+
+function isInsideApp(filePath) {
+  const resolved = path.resolve(filePath);
+  const root = APP_ROOT.endsWith(path.sep) ? APP_ROOT : APP_ROOT + path.sep;
+  return resolved.startsWith(root) && resolved !== APP_ROOT;
+}
+
+function serveApp(request) {
+  let pathname = "/index.html";
+  try {
+    pathname = decodeURIComponent(new URL(request.url).pathname || "/");
+  } catch {
+    return new Response("Bad request", { status: 400 });
+  }
+  if (pathname === "/") pathname = "/index.html";
+  const relative = pathname.replace(/^[/\\]+/, "");
+  if (!relative || relative.includes("\0") || relative.split(/[/\\]/).includes("..")) {
+    return new Response("Not found", { status: 404 });
+  }
+  const extension = path.extname(relative).toLowerCase();
+  if (!ALLOWED_EXTENSIONS.has(extension)) {
+    return new Response("Not found", { status: 404 });
+  }
+  const filePath = path.join(APP_ROOT, relative);
+  if (!isInsideApp(filePath)) return new Response("Not found", { status: 404 });
+  return net.fetch(pathToFileURL(filePath).toString());
+}
+
+function configureGuestBrowser() {
+  const guest = session.fromPartition("persist:hush-browser");
+  const chromeAgent = session.defaultSession.getUserAgent().replace(/\sElectron\/\S+/, "");
+  guest.setUserAgent(chromeAgent);
+  guest.setPermissionRequestHandler((_contents, permission, callback) => {
+    callback(permission === "fullscreen" || permission === "clipboard-sanitized-write");
+  });
+  guest.on("will-download", (_event, item, webContents) => {
+    const contentsId = webContents && webContents.id;
+    const library = forgetLibraryDownload(contentsId);
+    if (library) {
+      fs.mkdirSync(importDir, { recursive: true });
+      const dest = path.join(importDir, `${Date.now()}-${safeDownloadName(item.getFilename())}`);
+      item.setSavePath(dest);
+      let rejected = "";
+      const report = () => {
+        const total = item.getTotalBytes();
+        if (total > MAX_LIBRARY_VIDEO) {
+          rejected = "That video is too large to save from the browser.";
+          item.cancel();
+          return;
+        }
+        sendToApp("library-download", {
+          state: "progress",
+          received: item.getReceivedBytes(),
+          total,
+          filename: item.getFilename(),
+        });
+      };
+      report();
+      item.on("updated", report);
+      item.on("done", (_doneEvent, state) => {
+        if (rejected || state !== "completed") {
+          fs.promises.unlink(dest).catch(() => {});
+          sendToApp("library-download", { state: "failed", error: rejected || "The video download stopped." });
+          return;
+        }
+        void finishLibraryDownload(dest, item);
+      });
+      return;
+    }
+    const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const send = (state) => {
+      const savePath = item.getSavePath();
+      if (state === "completed" && savePath) allowedDownloads.add(savePath);
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send("download-update", {
+        id,
+        filename: item.getFilename(),
+        savePath,
+        state,
+        received: item.getReceivedBytes(),
+        total: item.getTotalBytes(),
+      });
+    };
+    send("progress");
+    item.on("updated", () => send("progress"));
+    item.on("done", (_doneEvent, state) => send(state));
+  });
+}
+
+const allowedDownloads = new Set();
+const allowedImports = new Set();
+const expectedLibrary = new Map();
+const MAX_LIBRARY_VIDEO = 800 * 1024 * 1024;
+const importDir = path.join(app.getPath("temp"), "notes-import");
+
+function rememberLibraryDownload(contentsId) {
+  const id = Number(contentsId);
+  if (!Number.isInteger(id) || id <= 0) return false;
+  expectedLibrary.set(id, (expectedLibrary.get(id) || 0) + 1);
+  return true;
+}
+
+function forgetLibraryDownload(contentsId) {
+  const id = Number(contentsId);
+  const count = expectedLibrary.get(id) || 0;
+  if (count <= 1) expectedLibrary.delete(id);
+  else expectedLibrary.set(id, count - 1);
+  return count > 0;
+}
+
+ipcMain.handle("expect-library-download", (_event, contentsId) => rememberLibraryDownload(contentsId));
+ipcMain.handle("cancel-library-download", (_event, contentsId) => forgetLibraryDownload(contentsId));
+
+function safeDownloadName(name) {
+  const cleaned = String(name || "video").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/^\.+/, "").slice(0, 80);
+  return cleaned || "video";
+}
+
+function sniffVideo(bytes, mime, filename) {
+  const header = String(mime || "").split(";")[0].trim().toLowerCase();
+  const lowerName = String(filename || "").toLowerCase();
+  if (bytes.length >= 12 && bytes.toString("ascii", 4, 8) === "ftyp") {
+    return bytes.toString("ascii", 8, 12) === "qt  " ? "video/quicktime" : "video/mp4";
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return header === "video/x-matroska" || lowerName.endsWith(".mkv") ? "video/x-matroska" : "video/webm";
+  }
+  if (bytes.length >= 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "AVI ") return "video/x-msvideo";
+  const sample = bytes.subarray(0, 24).toString("utf8").trim().toLowerCase();
+  if (sample.startsWith("<") || sample.startsWith("{")) return "";
+  if (header.startsWith("video/")) return header;
+  return "";
+}
+
+async function finishLibraryDownload(dest, item) {
+  try {
+    const info = await fs.promises.stat(dest);
+    if (!info.isFile() || info.size <= 0 || info.size > MAX_LIBRARY_VIDEO) {
+      await fs.promises.unlink(dest).catch(() => {});
+      sendToApp("library-download", {
+        state: "failed",
+        error: info.size > MAX_LIBRARY_VIDEO ? "That video is too large to save from the browser." : "Could not save that video.",
+      });
+      return;
+    }
+    const handle = await fs.promises.open(dest, "r");
+    const sample = Buffer.alloc(64);
+    await handle.read(sample, 0, 64, 0);
+    await handle.close();
+    const type = sniffVideo(sample, item.getMimeType(), item.getFilename());
+    if (!type) {
+      await fs.promises.unlink(dest).catch(() => {});
+      sendToApp("library-download", { state: "failed", error: "That page did not provide a video file." });
+      return;
+    }
+    allowedImports.add(dest);
+    sendToApp("library-download", {
+      state: "completed",
+      savePath: dest,
+      filename: item.getFilename() || "video",
+      type,
+      size: info.size,
+    });
+  } catch {
+    await fs.promises.unlink(dest).catch(() => {});
+    sendToApp("library-download", { state: "failed", error: "Could not save that video." });
+  }
+}
+
+ipcMain.handle("read-import-range", async (_event, savePath, start, end) => {
+  if (typeof savePath !== "string" || !allowedImports.has(savePath)) return null;
+  const from = Number(start);
+  const to = Number(end);
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from || to - from > 2 * 1024 * 1024) return null;
+  const handle = await fs.promises.open(savePath, "r");
+  try {
+    const length = to - from;
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, from);
+    return Buffer.from(buffer.subarray(0, bytesRead));
+  } finally {
+    await handle.close();
+  }
+});
+
+ipcMain.handle("release-import", async (_event, savePath) => {
+  if (typeof savePath !== "string" || !allowedImports.has(savePath)) return false;
+  allowedImports.delete(savePath);
+  await fs.promises.unlink(savePath).catch(() => {});
+  return true;
+});
+
+ipcMain.handle("open-download", (_event, savePath) => {
+  if (typeof savePath !== "string" || !allowedDownloads.has(savePath)) return "";
+  return shell.openPath(savePath);
+});
+
+ipcMain.handle("cover-window", () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  mainWindow.minimize();
+  return true;
+});
+
+ipcMain.handle("show-download", (_event, savePath) => {
+  if (typeof savePath !== "string" || !allowedDownloads.has(savePath)) return false;
+  shell.showItemInFolder(savePath);
+  return true;
+});
+
+const MAX_LIBRARY_IMAGE = 40 * 1024 * 1024;
+
+function imageType(bytes, headerType) {
+  let sniffed = "";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) sniffed = "image/jpeg";
+  else if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) sniffed = "image/png";
+  else if (bytes.length >= 6 && bytes.toString("ascii", 0, 3) === "GIF") sniffed = "image/gif";
+  else if (bytes.length >= 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") sniffed = "image/webp";
+  else if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) sniffed = "image/bmp";
+  else if (bytes.length >= 12 && bytes.toString("ascii", 4, 8) === "ftyp") {
+    const brand = bytes.toString("ascii", 8, 12);
+    if (brand === "avif" || brand === "avis") sniffed = "image/avif";
+    else if (brand === "heic" || brand === "heix" || brand === "mif1") sniffed = "image/heic";
+  }
+  if (sniffed) return sniffed;
+  const declared = String(headerType || "").split(";")[0].trim().toLowerCase();
+  return declared.startsWith("image/") ? declared : "";
+}
+
+function extensionFor(type) {
+  return {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "image/bmp": "bmp",
+    "image/avif": "avif",
+    "image/heic": "heic",
+  }[type] || "jpg";
+}
+
+function imageName(url, type) {
+  let base = "file";
+  try {
+    const last = decodeURIComponent(new URL(url).pathname.split("/").filter(Boolean).pop() || "");
+    base = last.replace(/\.[a-z0-9]+$/i, "") || "file";
+  } catch {
+    base = "file";
+  }
+  base = base.replace(/[^\w.-]+/g, "_").replace(/^\.+/, "").slice(0, 80) || "file";
+  return `${base}.${extensionFor(type)}`;
+}
+
+async function readRemoteImage(guest, url, pageUrl) {
+  let response;
+  try {
+    const headers = pageUrl ? { Referer: pageUrl } : undefined;
+    response = await guest.fetch(url, { headers, redirect: "follow", credentials: "include" });
+  } catch {
+    return { error: "Could not download that file." };
+  }
+  if (!response.ok) return { error: "Could not download that file." };
+  const declaredLength = Number(response.headers.get("content-length") || 0);
+  if (declaredLength > MAX_LIBRARY_IMAGE) return { error: "That file is too large to add from the browser." };
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (!bytes.length || bytes.length > MAX_LIBRARY_IMAGE) return { error: "That file is too large to add from the browser." };
+  const type = imageType(bytes, response.headers.get("content-type"));
+  if (!type) return { error: "That file cannot be saved." };
+  return { name: imageName(url, type), type, bytes };
+}
+
+ipcMain.handle("capture-browser-image", (_event, request) => {
+  const url = httpUrl(request?.url);
+  const pageUrl = httpUrl(request?.pageUrl);
+  if (!url) return { error: "That file cannot be saved." };
+  return readRemoteImage(session.fromPartition("persist:hush-browser"), url, pageUrl);
+});
+
+ipcMain.handle("read-download-image", async (_event, savePath) => {
+  if (typeof savePath !== "string" || !allowedDownloads.has(savePath)) return { error: "That download is not available." };
+  let bytes;
+  try {
+    const info = await fs.promises.stat(savePath);
+    if (!info.isFile() || info.size <= 0 || info.size > MAX_LIBRARY_IMAGE) {
+      return { error: "That file is too large to add." };
+    }
+    bytes = await fs.promises.readFile(savePath);
+  } catch {
+    return { error: "Could not read that download." };
+  }
+  const type = imageType(bytes, "");
+  if (!type) return { error: "Only image files can be saved this way." };
+  return { name: path.basename(savePath), type, bytes };
+});
+
+function shortcutName(input) {
+  if (!input || input.type !== "keyDown") return "";
+  const key = String(input.key || "").toLowerCase();
+  const ctrl = input.control || input.meta;
+  const alt = input.alt;
+  const shift = input.shift;
+  if (ctrl && shift && key === "t") return "reopen-tab";
+  if (ctrl && key === "t") return "new-tab";
+  if (ctrl && key === "w") return "close-tab";
+  if (ctrl && shift && key === "tab") return "prev-tab";
+  if (ctrl && key === "tab") return "next-tab";
+  if (ctrl && shift && key === "l") return "lock-hide";
+  if (ctrl && key === "l") return "focus-address";
+  if (ctrl && key === "d") return "bookmark";
+  if (ctrl && key === "h") return "history";
+  if (ctrl && key === "j") return "downloads";
+  if (ctrl && key === "f") return "find";
+  if ((ctrl && key === "r") || key === "f5") return "reload";
+  if (alt && key === "arrowleft") return "back";
+  if (alt && key === "arrowright") return "forward";
+  if (ctrl && (key === "=" || key === "+")) return "zoom-in";
+  if (ctrl && key === "-") return "zoom-out";
+  if (ctrl && key === "0") return "zoom-reset";
+  if (ctrl && /^[1-9]$/.test(key)) return `tab-${key}`;
+  return "";
+}
+
+function sendToApp(channel, payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send(channel, payload);
+}
+
+function httpUrl(value) {
+  if (typeof value !== "string" || !value) return "";
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+function popupMenu(template) {
+  const items = [];
+  for (const item of template) {
+    if (item.type === "separator") {
+      if (!items.length || items[items.length - 1].type === "separator") continue;
+      items.push(item);
+      continue;
+    }
+    items.push(item);
+  }
+  if (items.at(-1)?.type === "separator") items.pop();
+  if (!items.length || !mainWindow || mainWindow.isDestroyed()) return;
+  Menu.buildFromTemplate(items).popup({ window: mainWindow });
+}
+
+function editMenuItems(contents, edit) {
+  return [
+    { label: "Undo", enabled: !!edit.canUndo, click: () => contents.undo() },
+    { label: "Redo", enabled: !!edit.canRedo, click: () => contents.redo() },
+    { type: "separator" },
+    { label: "Cut", enabled: !!edit.canCut, click: () => contents.cut() },
+    { label: "Copy", enabled: !!edit.canCopy, click: () => contents.copy() },
+    { label: "Paste", enabled: !!edit.canPaste, click: () => contents.paste() },
+    { label: "Delete", enabled: !!edit.canDelete, click: () => contents.delete() },
+    { type: "separator" },
+    { label: "Select all", enabled: !!edit.canSelectAll, click: () => contents.selectAll() },
+  ];
+}
+
+async function sendElementImage(contents, params) {
+  const x = Math.round(Number(params.x));
+  const y = Math.round(Number(params.y));
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    sendToApp("browser-save-image", { error: "That file cannot be saved." });
+    return;
+  }
+  let result = null;
+  try {
+    result = await contents.executeJavaScript(
+      `(async () => {
+        const node = document.elementFromPoint(${x}, ${y});
+        const image = node && node.closest ? node.closest("img") : null;
+        const src = image && (image.currentSrc || image.src);
+        if (!src || src.startsWith("http://") || src.startsWith("https://")) return null;
+        const response = await fetch(src);
+        if (!response.ok) return null;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (!bytes.byteLength || bytes.byteLength > ${MAX_LIBRARY_IMAGE}) return null;
+        return { type: (response.headers.get("content-type") || "").split(";")[0], bytes };
+      })()`,
+      true
+    );
+  } catch {
+    sendToApp("browser-save-image", { error: "Could not read that file." });
+    return;
+  }
+  const raw = result && result.bytes ? Buffer.from(result.bytes) : null;
+  const type = raw ? imageType(raw, result.type) : "";
+  if (!raw || !type) {
+    sendToApp("browser-save-image", { error: "Could not read that file." });
+    return;
+  }
+  sendToApp("browser-save-image", { name: `file.${extensionFor(type)}`, type, bytes: raw });
+}
+
+function showContextMenu(contents, params) {
+  const edit = params.editFlags || {};
+  const link = httpUrl(params.linkURL);
+  const source = httpUrl(params.srcURL);
+  const selected = typeof params.selectionText === "string" ? params.selectionText.trim() : "";
+  const template = [];
+  const onPage = contents.getType() === "webview";
+
+  if (params.misspelledWord && Array.isArray(params.dictionarySuggestions)) {
+    for (const suggestion of params.dictionarySuggestions.slice(0, 6)) {
+      template.push({ label: suggestion, click: () => contents.replaceMisspelling(suggestion) });
+    }
+    if (params.dictionarySuggestions.length) template.push({ type: "separator" });
+  }
+
+  if (link) {
+    template.push(
+      { label: "Open link in new tab", click: () => sendToApp("browser-open-tab", link) },
+      { label: "Copy link address", click: () => clipboard.writeText(link) },
+      { label: "Save link as…", click: () => contents.downloadURL(link) },
+      { type: "separator" }
+    );
+  }
+
+  if (params.mediaType === "image" && (source || params.hasImageContents)) {
+    template.push({
+      label: "Save image",
+      click: () => {
+        if (source) sendToApp("browser-save-image", { url: source, pageUrl: httpUrl(params.pageURL) });
+        else void sendElementImage(contents, params);
+      },
+    });
+    if (source) template.push({ label: "Open image in new tab", click: () => sendToApp("browser-open-tab", source) });
+    if (source) template.push({ label: "Save image as…", click: () => contents.downloadURL(source) });
+    if (params.hasImageContents) template.push({ label: "Copy image", click: () => contents.copyImageAt(params.x, params.y) });
+    if (source) template.push({ label: "Copy image address", click: () => clipboard.writeText(source) });
+    template.push({ type: "separator" });
+  } else if (params.mediaType === "video" || params.mediaType === "audio") {
+    const kind = params.mediaType === "video" ? "video" : "audio";
+    if (params.mediaType === "video") {
+      template.push({
+        label: "Save video",
+        enabled: Boolean(source),
+        click: () => {
+          if (source) sendToApp("browser-save-media", { url: source, contentsId: contents.id });
+        },
+      });
+    }
+    if (source) {
+      template.push(
+        { label: `Open ${kind} in new tab`, click: () => sendToApp("browser-open-tab", source) },
+        { label: `Save ${kind} as…`, click: () => contents.downloadURL(source) },
+        { label: `Copy ${kind} address`, click: () => clipboard.writeText(source) }
+      );
+    } else if (params.mediaType === "video") {
+      template.push({ label: "This player does not offer a video file", enabled: false });
+    }
+    template.push({ type: "separator" });
+  }
+
+  if (params.isEditable) {
+    template.push(...editMenuItems(contents, edit));
+  } else if (selected) {
+    const preview = selected.replace(/\s+/g, " ");
+    const shown = preview.length > 32 ? `${preview.slice(0, 32)}…` : preview;
+    template.push(
+      { label: "Copy", enabled: !!edit.canCopy, click: () => contents.copy() },
+      {
+        label: `Search the web for “${shown}”`,
+        click: () => sendToApp("browser-open-tab", `https://www.google.com/search?q=${encodeURIComponent(selected)}`),
+      },
+      { type: "separator" }
+    );
+  }
+
+  const targeted = link || params.mediaType === "image" || params.mediaType === "video" || params.mediaType === "audio" || params.isEditable;
+  if (onPage && !targeted) {
+    const history = contents.navigationHistory;
+    template.push(
+      { label: "Back", enabled: history.canGoBack(), click: () => history.goBack() },
+      { label: "Forward", enabled: history.canGoForward(), click: () => history.goForward() },
+      { label: "Reload", click: () => contents.reload() }
+    );
+  } else if (!onPage && !params.isEditable && !selected) {
+    return;
+  }
+
+  popupMenu(template);
+}
+
+function lockNavigation(contents) {
+  contents.on("context-menu", (event, params) => {
+    if (contents.getType() === "webview") event.preventDefault();
+    showContextMenu(contents, params);
+  });
+  contents.setWindowOpenHandler(({ url }) => {
+    if (contents.getType() === "webview" && /^https?:/i.test(url)) sendToApp("browser-open-tab", url);
+    return { action: "deny" };
+  });
+  contents.on("before-input-event", (event, input) => {
+    const name = shortcutName(input);
+    if (!name) return;
+    event.preventDefault();
+    sendToApp("browser-shortcut", name);
+  });
+  const allow = (url) => {
+    if (contents.getType() === "webview") return /^https?:/i.test(url) || url === "about:blank";
+    return url.startsWith("hush://app/");
+  };
+  contents.on("will-navigate", (event, url) => {
+    if (!allow(url)) event.preventDefault();
+  });
+  contents.on("will-redirect", (event, url) => {
+    if (!allow(url)) event.preventDefault();
+  });
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 960,
+    minHeight: 640,
+    show: false,
+    backgroundColor: "#101318",
+    title: "Notes",
+    autoHideMenuBar: false,
+    icon: path.join(APP_ROOT, "icon.png"),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: true,
+      spellcheck: false,
+    },
+  });
+
+  lockNavigation(mainWindow.webContents);
+  mainWindow.on("page-title-updated", (event) => {
+    event.preventDefault();
+    mainWindow.setTitle("Notes");
+  });
+  mainWindow.webContents.on("did-fail-load", (_event, code, description, url) => {
+    console.error(`Notes failed to load ${url}: ${code} ${description}`);
+  });
+  mainWindow.once("ready-to-show", () => mainWindow.show());
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+  mainWindow.loadURL("hush://app/index.html");
+}
+
+const singleInstance = app.requestSingleInstanceLock();
+if (!singleInstance) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+
+  app.on("web-contents-created", (_event, contents) => {
+    if (contents.getType() === "webview") lockNavigation(contents);
+  });
+
+  app.whenReady().then(() => {
+    protocol.handle("hush", serveApp);
+    configureGuestBrowser();
+    installMenu();
+    createWindow();
+  });
+
+  app.on("window-all-closed", () => app.quit());
+}
