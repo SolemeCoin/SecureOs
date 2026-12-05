@@ -18,7 +18,7 @@ Deleting that folder deletes the encrypted files. The password is not in that fo
 
 ## Run it
 
-Install the current Node.js LTS release, then double-click `start.bat` in this folder. The first launch installs the desktop shell. Later launches open the app.
+Double-click `start.bat` in this folder. If Node.js is missing, the script installs the current long-term support release. Windows asks for permission for that install. The first launch then installs the desktop shell. Later launches open the app.
 
 ## Browser
 
