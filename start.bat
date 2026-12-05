@@ -28,9 +28,10 @@ if exist "node_modules\electron\dist\electron.exe" if exist "node_modules\tryste
 echo Installing the desktop app. This can take a few minutes.
 call npm install --include=dev --foreground-scripts
 if exist "node_modules\electron\dist\electron.exe" goto launch
-if not exist "node_modules\electron\install.js" goto badinstall
+if not exist "%~dp0install-shell.js" goto badinstall
 echo Downloading the desktop shell.
-node "node_modules\electron\install.js"
+node "%~dp0install-shell.js"
+if errorlevel 1 goto badinstall
 if exist "node_modules\electron\dist\electron.exe" goto launch
 
 :badinstall
