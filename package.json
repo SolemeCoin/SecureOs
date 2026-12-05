@@ -1,7 +1,7 @@
 {
   "name": "hush",
   "productName": "HUSH",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Private encrypted library with a built-in browser",
   "main": "electron/main.js",

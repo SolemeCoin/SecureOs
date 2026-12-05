@@ -249,6 +249,7 @@
           <code id="msg-self">Creating a key…</code>
           <div class="msg-own-actions">
             <button id="msg-copy" class="msg-chip" type="button">Copy</button>
+            <button id="msg-clear-all" class="msg-chip" type="button">Clear all chats</button>
             <button id="msg-reset" class="msg-chip" type="button">New key</button>
           </div>
         </div>
@@ -267,9 +268,22 @@
           </div>
           <div class="msg-head-actions">
             <button id="msg-save-contact" class="msg-chip" type="button" hidden>Add contact</button>
+            <button id="msg-clear" class="msg-chip" type="button" hidden>Clear chat</button>
             <button id="msg-remove" class="msg-chip" type="button" hidden>Remove</button>
           </div>
         </header>
+        <form id="msg-vanish" class="msg-vanish" hidden>
+          <span>Disappearing</span>
+          <input id="msg-vanish-count" type="number" min="1" max="9999" placeholder="Time" inputmode="numeric" aria-label="How long messages stay">
+          <select id="msg-vanish-unit" aria-label="Time unit">
+            <option value="60">minutes</option>
+            <option value="3600">hours</option>
+            <option value="86400">days</option>
+          </select>
+          <button class="msg-chip" type="submit">Set</button>
+          <button id="msg-vanish-off" class="msg-chip" type="button">Off</button>
+          <p id="msg-vanish-state"></p>
+        </form>
         <div id="msg-log" class="msg-log"></div>
         <form id="msg-compose" class="msg-compose">
           <textarea id="msg-body" rows="1" placeholder="Write a message" maxlength="4000"></textarea>

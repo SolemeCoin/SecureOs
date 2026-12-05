@@ -3,6 +3,8 @@ const KEY_RE = /^[0-9A-Za-z]{22}$/;
 const MAX_TEXT = 4000;
 const MAX_THREAD = 300;
 const MAX_CONTACTS = 50;
+const MIN_VANISH = 60 * 1000;
+const MAX_VANISH = 365 * 24 * 60 * 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -22,6 +24,8 @@ let generation = 0;
 let networkProblem = false;
 let keyError = "";
 let labels = {};
+let vanish = {};
+let sweepTimer = 0;
 let netTask = Promise.resolve();
 
 function enqueueNet(task) {
@@ -43,13 +47,16 @@ function cleanMessage(item) {
   if (!item || typeof item.id !== "string" || typeof item.text !== "string") return null;
   const text = item.text.slice(0, MAX_TEXT);
   if (!text.trim()) return null;
-  return {
+  const message = {
     id: item.id.slice(0, 80),
     text,
     at: Number(item.at) || Date.now(),
     from: item.from === "me" ? "me" : "them",
     status: item.status === "sent" || item.status === "waiting" ? item.status : "in",
   };
+  const expireAt = Number(item.expireAt);
+  if (Number.isFinite(expireAt) && expireAt > 0) message.expireAt = expireAt;
+  return message;
 }
 
 function sanitizeThreads(value) {
@@ -114,7 +121,76 @@ function isContact(userId) {
 }
 
 export function exportMessagesState() {
-  return { secret, contacts, threads, labels };
+  return { secret, contacts, threads, labels, vanish };
+}
+
+function clampVanish(ms) {
+  const value = Math.round(Number(ms));
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(MAX_VANISH, Math.max(MIN_VANISH, value));
+}
+
+function sanitizeVanish(value) {
+  const next = {};
+  if (!value || typeof value !== "object") return next;
+  for (const [userId, ms] of Object.entries(value)) {
+    if (!KEY_RE.test(userId)) continue;
+    const cleaned = clampVanish(ms);
+    if (cleaned) next[userId] = cleaned;
+  }
+  return next;
+}
+
+function splitVanish(ms) {
+  if (!(ms > 0)) return { count: "", unit: "60" };
+  if (ms % 86400000 === 0) return { count: String(ms / 86400000), unit: "86400" };
+  if (ms % 3600000 === 0) return { count: String(ms / 3600000), unit: "3600" };
+  return { count: String(Math.max(1, Math.round(ms / 60000))), unit: "60" };
+}
+
+function describeVanish(ms) {
+  if (!ms) return "Messages stay until you clear them.";
+  const split = splitVanish(ms);
+  const unit = split.unit === "86400" ? "day" : split.unit === "3600" ? "hour" : "minute";
+  return `Messages disappear after ${split.count} ${split.count === "1" ? unit : `${unit}s`}.`;
+}
+
+function sweepExpired() {
+  const now = Date.now();
+  let changed = false;
+  for (const [userId, list] of Object.entries(threads)) {
+    const ttl = vanish[userId] || 0;
+    const kept = list.filter((item) => {
+      const expireAt = item.expireAt || (ttl ? item.at + ttl : 0);
+      return !expireAt || expireAt > now;
+    });
+    if (kept.length === list.length) continue;
+    changed = true;
+    if (kept.length) threads[userId] = kept;
+    else delete threads[userId];
+  }
+  if (!changed) return;
+  remember();
+  render();
+}
+
+function storeVanish(userId, ms, announce) {
+  if (!KEY_RE.test(userId)) return;
+  const next = clampVanish(ms);
+  const previous = vanish[userId] || 0;
+  if (previous === next) return;
+  if (next) vanish[userId] = next;
+  else delete vanish[userId];
+  if (threads[userId]) {
+    for (const item of threads[userId]) {
+      if (next) item.expireAt = item.at + next;
+      else delete item.expireAt;
+    }
+  }
+  remember();
+  sweepExpired();
+  render();
+  if (announce) void sendControl(userId, { kind: "vanish", ms: next });
 }
 
 function remember() {
@@ -211,6 +287,8 @@ function render() {
     }
     if (remove) remove.hidden = true;
     if (saveContact) saveContact.hidden = true;
+    if ($("msg-clear")) $("msg-clear").hidden = true;
+    if ($("msg-vanish")) $("msg-vanish").hidden = true;
     if (compose) compose.hidden = true;
     return;
   }
@@ -228,6 +306,8 @@ function render() {
   }
   if (remove) remove.hidden = !isContact(activeUser);
   if (saveContact) saveContact.hidden = isContact(activeUser);
+  if ($("msg-clear")) $("msg-clear").hidden = false;
+  fillVanish(activeUser);
   if (compose) compose.hidden = !isContact(activeUser);
   if (!log) return;
   log.replaceChildren();
@@ -247,11 +327,36 @@ function render() {
     text.textContent = item.text;
     const meta = document.createElement("small");
     const when = new Date(item.at).toLocaleString();
-    meta.textContent = item.from === "me" && item.status === "waiting" ? `${when} · Waiting` : when;
+    const waiting = item.from === "me" && item.status === "waiting" ? " · Waiting" : "";
+    const expiry = item.expireAt ? ` · Until ${new Date(item.expireAt).toLocaleString()}` : "";
+    meta.textContent = `${when}${waiting}${expiry}`;
     row.append(text, meta);
     log.append(row);
   }
   log.scrollTop = log.scrollHeight;
+}
+
+function fillVanish(userId) {
+  const form = $("msg-vanish");
+  const count = $("msg-vanish-count");
+  const unit = $("msg-vanish-unit");
+  const state = $("msg-vanish-state");
+  if (form) form.hidden = false;
+  const ms = vanish[userId] || 0;
+  const editing = document.activeElement === count || document.activeElement === unit;
+  if (!editing) {
+    const split = splitVanish(ms);
+    if (count) count.value = split.count;
+    if (unit) unit.value = split.unit;
+  }
+  if (state) state.textContent = describeVanish(ms);
+}
+
+function readVanishForm() {
+  const count = Math.round(Number($("msg-vanish-count")?.value));
+  const unit = Number($("msg-vanish-unit")?.value) || 60;
+  if (!Number.isFinite(count) || count < 1) return 0;
+  return clampVanish(count * unit * 1000);
 }
 
 function addContact(userId, name) {
@@ -292,6 +397,51 @@ function removeActive() {
   void connect();
 }
 
+function receiveMail(userId, payload) {
+  if (!KEY_RE.test(userId) || userId === selfId || !payload || typeof payload !== "object") return;
+  if (payload.kind === "vanish") {
+    storeVanish(userId, payload.ms, false);
+    return;
+  }
+  if (payload.vanishMs != null) storeVanish(userId, payload.vanishMs, false);
+  acceptMessage(userId, payload);
+}
+
+async function sendControl(userId, payload) {
+  const entry = rooms.find((room) => room.id === userId);
+  if (!entry || !online.has(userId)) return;
+  try {
+    await entry.mail.send(payload, { target: userId });
+  } catch {
+    /* A later message still carries the timer. */
+  }
+}
+
+async function confirmClear(title, body) {
+  if (typeof confirmReset !== "function") return true;
+  const values = await confirmReset({ title, body, confirmText: "Clear", danger: true });
+  return !!values;
+}
+
+async function clearActive() {
+  if (!activeUser) return;
+  const userId = activeUser;
+  const ok = await confirmClear("Clear this chat?", "Messages with this key are removed from this computer. The key and the name stay.");
+  if (!ok) return;
+  delete threads[userId];
+  remember();
+  render();
+}
+
+async function clearAllChats() {
+  const ok = await confirmClear("Clear all chats?", "Every message on this computer is removed. Your key and your contacts stay.");
+  if (!ok) return;
+  threads = {};
+  remember();
+  render();
+  toast("All chats were cleared.");
+}
+
 function acceptMessage(userId, payload) {
   if (!KEY_RE.test(userId) || userId === selfId) return;
   const item = cleanMessage({
@@ -300,6 +450,7 @@ function acceptMessage(userId, payload) {
     at: payload?.at,
     from: "them",
     status: "in",
+    expireAt: payload?.expireAt,
   });
   if (!item) return;
   const list = threads[userId] || (threads[userId] = []);
@@ -331,7 +482,13 @@ async function deliver(userId, item) {
   const entry = rooms.find((room) => room.id === userId);
   if (!entry || !online.has(userId)) return false;
   try {
-    await entry.mail.send({ id: item.id, text: item.text, at: item.at }, { target: userId });
+    await entry.mail.send({
+      id: item.id,
+      text: item.text,
+      at: item.at,
+      expireAt: item.expireAt || undefined,
+      vanishMs: vanish[userId] || undefined,
+    }, { target: userId });
     item.status = "sent";
     remember();
     render();
@@ -399,7 +556,7 @@ async function joinNetwork() {
     });
     mail.onMessage((payload, context) => {
       if (gen !== generation) return;
-      acceptMessage(context.userId, payload);
+      receiveMail(context.userId, payload);
     });
     room.onError((error) => {
       if (gen !== generation) return;
@@ -424,12 +581,14 @@ export function openMailbox(data) {
   contacts = Array.isArray(saved.contacts) ? saved.contacts.map(cleanContact).filter(Boolean).slice(0, MAX_CONTACTS) : [];
   threads = sanitizeThreads(saved.threads);
   labels = sanitizeLabels(saved.labels);
+  vanish = sanitizeVanish(saved.vanish);
   activeUser = contacts[0]?.userId || Object.keys(threads)[0] || "";
   const button = $("mode-messages");
   if (button) button.hidden = false;
   try {
     keyError = "";
     await joinNetwork();
+    sweepExpired();
   } catch (error) {
     const detail = String(error && error.message ? error.message : "").replace(/\s+/g, " ").trim().slice(0, 160);
     keyError = detail
@@ -473,6 +632,7 @@ async function resetKey() {
       contacts = [];
       threads = {};
       labels = {};
+      vanish = {};
       activeUser = "";
       networkProblem = false;
       const body = $("msg-body");
@@ -506,6 +666,8 @@ function sendActive(text) {
     from: "me",
     status: "waiting",
   };
+  const ttl = vanish[activeUser] || 0;
+  if (ttl) item.expireAt = item.at + ttl;
   list.push(item);
   if (list.length > MAX_THREAD) list.splice(0, list.length - MAX_THREAD);
   remember();
@@ -562,6 +724,26 @@ export function wireMessages(notify, save, confirm) {
     $("msg-name").value = "";
   });
   $("msg-remove")?.addEventListener("click", removeActive);
+  $("msg-clear")?.addEventListener("click", () => {
+    void clearActive();
+  });
+  $("msg-clear-all")?.addEventListener("click", () => {
+    void clearAllChats();
+  });
+  $("msg-vanish")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!activeUser) return;
+    const ms = readVanishForm();
+    if (!ms) {
+      toast("Enter how long messages should stay, or choose Off.");
+      return;
+    }
+    storeVanish(activeUser, ms, true);
+  });
+  $("msg-vanish-off")?.addEventListener("click", () => {
+    if (activeUser) storeVanish(activeUser, 0, true);
+  });
+  if (!sweepTimer) sweepTimer = window.setInterval(sweepExpired, 15000);
   $("msg-compose")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const field = $("msg-body");

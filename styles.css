@@ -706,7 +706,31 @@ input:focus, select:focus, button:focus-visible {
   padding: 6px 12px;
 }
 .msg-add button, .msg-compose button { background: #24303a; color: var(--text); }
-#msg-reset { color: var(--danger); border-color: rgba(255, 123, 123, 0.35); }
+#msg-reset, #msg-clear-all, #msg-clear { color: var(--danger); border-color: rgba(255, 123, 123, 0.35); }
+.msg-vanish {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 0 22px 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.msg-vanish input, .msg-vanish select, .msg-vanish button { width: auto; }
+.msg-vanish input {
+  width: 76px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #1b2128;
+  padding: 6px 10px;
+}
+.msg-vanish select {
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #1b2128;
+  padding: 6px 10px;
+}
+#msg-vanish-state { flex-basis: 100%; margin: 0; }
 .msg-add { display: flex; flex-direction: column; gap: 8px; }
 .msg-add input, .msg-compose textarea, .msg-rename input {
   width: 100%;
