@@ -725,17 +725,25 @@ function showLibraryMode() {
   const browserView = $("browser-view");
   if (libraryView) libraryView.hidden = false;
   if (browserView) browserView.hidden = true;
+  const messagesView = $("messages-view");
+  if (messagesView) messagesView.hidden = true;
   $("mode-library")?.classList.add("on");
   $("mode-browser")?.classList.remove("on");
+  $("mode-messages")?.classList.remove("on");
   $("library")?.classList.remove("in-browser");
+  $("library")?.classList.remove("in-messages");
   hidePopups();
 }
 
 function showBrowserMode() {
   $("library-view").hidden = true;
   $("browser-view").hidden = false;
+  const messagesView = $("messages-view");
+  if (messagesView) messagesView.hidden = true;
   $("mode-library").classList.remove("on");
+  $("mode-messages")?.classList.remove("on");
   $("mode-browser").classList.add("on");
+  $("library").classList.remove("in-messages");
   $("library").classList.add("in-browser");
   updateChrome();
   const tab = active();

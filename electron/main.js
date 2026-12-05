@@ -8,7 +8,7 @@ const APP_ROOT = path.resolve(__dirname, "..");
 app.setPath("userData", path.join(app.getPath("appData"), "hush"));
 app.setName("Notes");
 app.userAgentFallback = app.userAgentFallback.replace(/\sElectron\/\S+/, "");
-const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js", ".svg", ".png", ".webp", ".ico"]);
+const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js", ".mjs", ".svg", ".png", ".webp", ".ico"]);
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -67,6 +67,7 @@ function installMenu() {
         submenu: [
           { label: "Notes", click: () => sendMenu("show-notes") },
           { label: "Files", enabled: signedIn, click: () => sendMenu("show-files") },
+          { label: "Messages", enabled: signedIn, click: () => sendMenu("show-messages") },
           { label: "Browser", enabled: signedIn, click: () => sendMenu("show-browser") },
         ],
       },
@@ -108,6 +109,10 @@ function serveApp(request) {
   }
   const filePath = path.join(APP_ROOT, relative);
   if (!isInsideApp(filePath)) return new Response("Not found", { status: 404 });
+  if (extension === ".mjs") {
+    const body = fs.readFileSync(filePath);
+    return new Response(body, { headers: { "content-type": "text/javascript; charset=utf-8" } });
+  }
   return net.fetch(pathToFileURL(filePath).toString());
 }
 

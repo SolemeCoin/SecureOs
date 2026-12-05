@@ -43,6 +43,7 @@ import {
   suspendBrowser,
   wireBrowser,
 } from "./browser.js";
+import { exportMessagesState, openMailbox, stopMessages, wireMessages } from "./messages.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -198,7 +199,7 @@ function clearLegacyAppStorage() {
 
 function sealedPayload() {
   captureNoteFields();
-  return JSON.stringify({ notes, browser: exportBrowserState() });
+  return JSON.stringify({ notes, browser: exportBrowserState(), messages: exportMessagesState() });
 }
 
 function scheduleSealedSave() {
@@ -214,7 +215,7 @@ async function saveSealedNow(capture = true) {
   clearTimeout(sealTimer);
   clearTimeout(noteSaveTimer);
   if (capture) captureNoteFields();
-  await window.hushDesktop.writeBrowserState(JSON.stringify({ notes, browser: exportBrowserState() }));
+  await window.hushDesktop.writeBrowserState(JSON.stringify({ notes, browser: exportBrowserState(), messages: exportMessagesState() }));
 }
 
 function writeNotes() {
@@ -239,6 +240,7 @@ async function applySealedState(rawText) {
   else if (!draft) notes = [blankWelcome()];
   noteId = notes[0] ? notes[0].id : "";
   importBrowserState(rawText ? data?.browser || {} : legacyBrowser);
+  await openMailbox(data?.messages || null);
   const hadLegacy = Boolean(
     legacyNotes.length
     || legacyBrowser.bookmarks.length
@@ -372,6 +374,7 @@ function clearBusy() {
 }
 
 function concealPrivateScreens() {
+  void stopMessages();
   document.body.classList.add("is-locking");
   closeViewer();
   closeBrowser();
@@ -667,6 +670,7 @@ async function lockVault(silent, hidden) {
     show(library);
     ensureBrowser();
     reopenBrowser();
+    void openMailbox(exportMessagesState());
     armIdle();
   }
 }
@@ -2277,6 +2281,7 @@ function wire() {
   });
 
   setBrowserPersist(() => scheduleSealedSave());
+  wireMessages(toastMessage, () => scheduleSealedSave());
   window.hushDesktop?.onFlushState?.(() => {
     window.hushDesktop.flushStateDone(state.mediaKey ? sealedPayload() : "");
   });
@@ -2292,7 +2297,10 @@ function wire() {
     else if (command === "lock") lockVault(false);
     else if (command === "show-notes") openNotes();
     else if (command === "show-files" && state.mediaKey && !state.critical) show(library);
-    else if (command === "show-browser" && state.mediaKey && !state.critical && !$("mode-browser").hidden) {
+    else if (command === "show-messages" && state.mediaKey && !state.critical && !$("mode-messages").hidden) {
+      show(library);
+      $("mode-messages").click();
+    } else if (command === "show-browser" && state.mediaKey && !state.critical && !$("mode-browser").hidden) {
       show(library);
       $("mode-browser").click();
     } else if (command === "about") {

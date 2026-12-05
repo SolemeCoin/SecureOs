@@ -1,14 +1,14 @@
 # SecureOs
 
-SecureOs is a Windows desktop app that opens as a notes editor. Notes stay on this computer. Encrypted files stay behind a password in the File menu, and a browser is built into the same window.
+SecureOs is a Windows desktop app that opens as a notes editor. Notes stay on this computer. Encrypted files, messages, and a browser stay behind a password in the File menu.
 
-The window title stays **Notes**. Sign-in is **File → Sign in…**. After signing in, **View → Notes**, **View → Files**, and **View → Browser** switch screens. **File → Lock** returns to the notes page. **Ctrl+Shift+L** locks and hides the window.
+The window title stays **Notes**. Sign-in is **File → Sign in…**. After signing in, **View → Notes**, **View → Files**, **View → Messages**, and **View → Browser** switch screens. **File → Lock** returns to the notes page. **Ctrl+Shift+L** locks and hides the window.
 
 ## What it stores
 
-- Notes, bookmarks, history, cookies, site data, and downloads are encrypted with AES-GCM when you lock or quit. The key is derived from the password with PBKDF2 and is never stored. A lost password cannot be recovered.
+- Notes, bookmarks, history, cookies, site data, downloads, and messages are encrypted with AES-GCM when you lock or quit. The key is derived from the password with PBKDF2 and is never stored. A lost password cannot be recovered.
 - While you are signed in, the browser keeps a working copy so pages can load. Lock or quit to encrypt it again.
-- Saved files use the same password. The browser's working copy is separate from those files, and both are encrypted at rest.
+- Messages has its own key. Share that key with someone, and add their key to contact them. Message text is encrypted on the way and again when the app locks. It delivers while both apps are open.
 
 Encrypted files for this app live in:
 

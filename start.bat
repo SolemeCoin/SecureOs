@@ -17,4 +17,13 @@ if not exist "node_modules\electron\dist\electron.exe" (
     exit /b 1
   )
 )
+if not exist "node_modules\trystero\package.json" (
+  echo Updating the app.
+  call npm install
+  if errorlevel 1 (
+    echo Install failed.
+    pause
+    exit /b 1
+  )
+)
 start "" /D "%~dp0." "%~dp0node_modules\electron\dist\electron.exe" .

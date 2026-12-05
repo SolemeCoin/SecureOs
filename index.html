@@ -5,7 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: http: https:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: http: https:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'sha256-2hUzt8VbXZalTZDYRYh4Q2bO87Xb2NZGJHJIss70ql8='; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <script type="importmap">
+  {
+    "imports": {
+      "trystero": "./node_modules/trystero/dist/index.mjs",
+      "@trystero-p2p/nostr": "./node_modules/@trystero-p2p/nostr/dist/index.mjs",
+      "@trystero-p2p/core": "./node_modules/@trystero-p2p/core/dist/index.mjs"
+    }
+  }
+  </script>
   <title>Notes</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -100,6 +109,7 @@
       </div>
       <div id="modes" class="modes">
         <button id="mode-library" class="on" type="button" hidden>Files</button>
+        <button id="mode-messages" type="button" hidden>Messages</button>
         <button id="mode-browser" type="button" hidden>Browser</button>
       </div>
       <div class="top-actions">
@@ -221,6 +231,35 @@
       <div id="browser-menu" class="pop-menu" hidden></div>
       <div id="tab-menu" class="pop-menu" hidden></div>
     </div>
+    <div id="messages-view" hidden>
+      <aside class="msg-side">
+        <div class="msg-own">
+          <span>Your key</span>
+          <code id="msg-self">Creating a key…</code>
+          <button id="msg-copy" class="msg-text" type="button">Copy key</button>
+        </div>
+        <form id="msg-add" class="msg-add">
+          <input id="msg-key" type="text" placeholder="Their key" autocomplete="off" spellcheck="false">
+          <input id="msg-name" type="text" placeholder="Name" autocomplete="off" maxlength="40">
+          <button class="primary" type="submit">Add contact</button>
+        </form>
+        <div id="msg-contacts" class="msg-contacts"></div>
+      </aside>
+      <section class="msg-main">
+        <header class="msg-head">
+          <div>
+            <strong id="msg-title">Messages</strong>
+            <p id="msg-presence"></p>
+          </div>
+          <button id="msg-remove" class="msg-text" type="button" hidden>Remove</button>
+        </header>
+        <div id="msg-log" class="msg-log"></div>
+        <form id="msg-compose" class="msg-compose">
+          <textarea id="msg-body" rows="2" placeholder="Write a message" maxlength="4000"></textarea>
+          <button class="primary" type="submit">Send</button>
+        </form>
+      </section>
+    </div>
     <input id="file-input" type="file" accept="image/*,video/*,.mkv,.mov,.m4v,.avi,.webm,.mp4" multiple hidden>
   </div>
 
@@ -251,7 +290,8 @@
       </div>
       <details>
         <summary>What the encryption covers</summary>
-        <p>Files are encrypted with AES-GCM before they are written. The key is derived from your password and is not stored. Nothing is sent off this computer.</p>
+        <p>Files, notes, and messages are encrypted before they are saved. The key is derived from your password and is not stored.</p>
+        <p>A message is encrypted between this app and the person whose key you added. A public introduction service only helps the two apps find each other.</p>
         <p>Someone who opens this app without the password, or who copies the saved files or a backup, still cannot view them.</p>
         <p>A short or reused password can be guessed. Software already running on the computer can see files while this notebook is unlocked. Losing the password means losing the files.</p>
       </details>
