@@ -32,7 +32,16 @@ function createBrowserSeal(app) {
       trash: path.join(sealed, "trash"),
       profile: path.join(userData, "Partitions", "hush-browser"),
       downloads: path.join(userData, "browser-downloads"),
+      mail: path.join(sealed, "mail"),
     };
+  }
+
+  function mailFile(id) {
+    if (typeof id !== "string" || !/^[0-9A-Za-z-]{8,80}$/.test(id)) throw new Error("Bad message file.");
+    const root = path.resolve(locations().mail);
+    const dest = path.resolve(root, `${id}.bin`);
+    if (dest !== path.join(root, `${id}.bin`)) throw new Error("Bad message file.");
+    return dest;
   }
 
   function setKey(raw) {
@@ -258,6 +267,25 @@ function createBrowserSeal(app) {
     }
   }
 
+  async function saveMail(id, bytes) {
+    if (!key) throw new Error("Not signed in.");
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    if (!buf.length || buf.length > 48 * 1024 * 1024) throw new Error("That file is too large.");
+    await writeEncrypted(mailFile(id), buf);
+  }
+
+  async function readMail(id) {
+    if (!key) throw new Error("Not signed in.");
+    const file = mailFile(id);
+    if (!fs.existsSync(file)) return null;
+    return readEncrypted(file);
+  }
+
+  async function deleteMail(id) {
+    if (!key) return;
+    await fs.promises.rm(mailFile(id), { force: true });
+  }
+
   async function writeState(json) {
     if (!key) throw new Error("Not signed in.");
     if (typeof json !== "string" || json.length > 8 * 1024 * 1024) throw new Error("Could not save browser data.");
@@ -366,6 +394,9 @@ function createBrowserSeal(app) {
     downloadsDir,
     prepareStorage,
     writeState,
+    saveMail,
+    readMail,
+    deleteMail,
     sealProfile,
     begin,
     wipeFiles,

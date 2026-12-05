@@ -286,9 +286,16 @@
         </form>
         <div id="msg-log" class="msg-log"></div>
         <form id="msg-compose" class="msg-compose">
+          <div class="msg-compose-tools">
+            <button id="msg-voice" class="msg-chip" type="button">Voice</button>
+            <button id="msg-voice-cancel" class="msg-chip" type="button" hidden>Cancel</button>
+            <button id="msg-attach" class="msg-chip" type="button">Photo or video</button>
+            <span id="msg-recording" hidden>Recording</span>
+          </div>
           <textarea id="msg-body" rows="1" placeholder="Write a message" maxlength="4000"></textarea>
           <button class="primary" type="submit">Send</button>
         </form>
+        <input id="msg-file" type="file" accept="image/*,video/*,.mkv,.mov,.m4v,.webm,.mp4,.jpg,.jpeg,.png,.gif,.webp" multiple hidden>
       </section>
     </div>
     <input id="file-input" type="file" accept="image/*,video/*,.mkv,.mov,.m4v,.avi,.webm,.mp4" multiple hidden>

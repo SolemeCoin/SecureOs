@@ -625,6 +625,38 @@ ipcMain.handle("write-browser-state", async (event, json) => {
   return true;
 });
 
+ipcMain.handle("save-message-file", async (event, id, bytes) => {
+  if (!fromApp(event)) return false;
+  try {
+    await browserSeal.saveMail(id, bytes);
+    return true;
+  } catch (error) {
+    console.error(error);
+    return false;
+  }
+});
+
+ipcMain.handle("read-message-file", async (event, id) => {
+  if (!fromApp(event)) return null;
+  try {
+    return await browserSeal.readMail(id);
+  } catch (error) {
+    console.error(error);
+    return null;
+  }
+});
+
+ipcMain.handle("delete-message-file", async (event, id) => {
+  if (!fromApp(event)) return false;
+  try {
+    await browserSeal.deleteMail(id);
+    return true;
+  } catch (error) {
+    console.error(error);
+    return false;
+  }
+});
+
 ipcMain.handle("seal-browser", async (event, stateJson, options) => {
   if (!fromApp(event)) return false;
   if (sealing) return false;
@@ -1244,6 +1276,11 @@ if (!singleInstance) {
   });
 
   app.whenReady().then(() => {
+    const appPermissions = new Set(["media", "clipboard-sanitized-write", "clipboard-read"]);
+    session.defaultSession.setPermissionCheckHandler((_contents, permission) => appPermissions.has(permission));
+    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => {
+      callback(appPermissions.has(permission));
+    });
     browserSeal.prepareStorage();
     protocol.handle("hush", serveApp);
     installMenu();

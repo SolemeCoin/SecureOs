@@ -5,6 +5,10 @@ const MAX_THREAD = 300;
 const MAX_CONTACTS = 50;
 const MIN_VANISH = 60 * 1000;
 const MAX_VANISH = 365 * 24 * 60 * 60 * 1000;
+const MAX_IMAGE = 15 * 1024 * 1024;
+const MAX_AUDIO = 8 * 1024 * 1024;
+const MAX_VIDEO = 48 * 1024 * 1024;
+const MAX_VOICE_MS = 3 * 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -27,6 +31,12 @@ let labels = {};
 let vanish = {};
 let sweepTimer = 0;
 let netTask = Promise.resolve();
+let sendChain = Promise.resolve();
+let recorder = null;
+let recordStream = null;
+let recordTimer = 0;
+const fileUrls = new Map();
+const handedAt = new Map();
 
 function enqueueNet(task) {
   const run = netTask.then(task, task);
@@ -43,10 +53,35 @@ function cleanContact(contact) {
   return { userId: contact.userId, name: cleanName(contact.name), added: Number(contact.added) || Date.now() };
 }
 
+function cleanMediaKind(value) {
+  return value === "image" || value === "video" || value === "audio" ? value : "";
+}
+
+function mediaLimit(kind) {
+  if (kind === "image") return MAX_IMAGE;
+  if (kind === "audio") return MAX_AUDIO;
+  return MAX_VIDEO;
+}
+
+function allowedMime(kind, mime) {
+  const value = String(mime || "").toLowerCase().split(";")[0].trim();
+  if (kind === "image" && /^image\/(jpeg|png|gif|webp|bmp|avif)$/.test(value)) return value;
+  if (kind === "audio" && /^audio\/(webm|ogg|mp4|mpeg|wav|aac|x-m4a)$/.test(value)) return value;
+  if (kind === "video" && /^video\/(mp4|webm|ogg|quicktime|x-matroska)$/.test(value)) return value;
+  return "";
+}
+
+function safeFileId(value) {
+  const id = String(value || "");
+  return /^[0-9A-Za-z-]{8,80}$/.test(id) ? id : crypto.randomUUID();
+}
+
 function cleanMessage(item) {
-  if (!item || typeof item.id !== "string" || typeof item.text !== "string") return null;
-  const text = item.text.slice(0, MAX_TEXT);
-  if (!text.trim()) return null;
+  if (!item || typeof item.id !== "string") return null;
+  const text = typeof item.text === "string" ? item.text.slice(0, MAX_TEXT) : "";
+  const media = cleanMediaKind(item.media);
+  const fileId = typeof item.fileId === "string" && /^[0-9A-Za-z-]{8,80}$/.test(item.fileId) ? item.fileId : "";
+  if (!text.trim() && !(media && fileId)) return null;
   const message = {
     id: item.id.slice(0, 80),
     text,
@@ -56,6 +91,14 @@ function cleanMessage(item) {
   };
   const expireAt = Number(item.expireAt);
   if (Number.isFinite(expireAt) && expireAt > 0) message.expireAt = expireAt;
+  if (media && fileId) {
+    message.media = media;
+    message.fileId = fileId;
+    message.mime = allowedMime(media, item.mime) || (media === "audio" ? "audio/webm" : media === "video" ? "video/mp4" : "image/jpeg");
+    message.name = String(item.name || "").replace(/[\r\n\0]/g, "").slice(0, 80);
+    const size = Number(item.bytes);
+    if (Number.isFinite(size) && size > 0) message.bytes = Math.min(Math.round(size), MAX_VIDEO);
+  }
   return message;
 }
 
@@ -166,6 +209,7 @@ function sweepExpired() {
     });
     if (kept.length === list.length) continue;
     changed = true;
+    discardListed(list.filter((item) => !kept.includes(item)));
     if (kept.length) threads[userId] = kept;
     else delete threads[userId];
   }
@@ -250,7 +294,7 @@ function render() {
     const detail = document.createElement("small");
     const last = threads[userId]?.[threads[userId].length - 1];
     const state = online.has(userId) ? "Online" : "Offline";
-    detail.textContent = last ? last.text : state;
+    detail.textContent = last ? previewText(last) : state;
     button.append(avatar, name, detail);
     button.addEventListener("click", () => {
       activeUser = userId;
@@ -309,6 +353,10 @@ function render() {
   if ($("msg-clear")) $("msg-clear").hidden = false;
   fillVanish(activeUser);
   if (compose) compose.hidden = !isContact(activeUser);
+  const voice = $("msg-voice");
+  if (voice) voice.textContent = recorder ? "Send voice" : "Voice";
+  if ($("msg-recording")) $("msg-recording").hidden = !recorder;
+  if ($("msg-voice-cancel")) $("msg-voice-cancel").hidden = !recorder;
   if (!log) return;
   log.replaceChildren();
   const messages = threads[activeUser] || [];
@@ -323,14 +371,13 @@ function render() {
   for (const item of messages) {
     const row = document.createElement("div");
     row.className = item.from === "me" ? "msg-bubble mine" : "msg-bubble";
-    const text = document.createElement("p");
-    text.textContent = item.text;
+    appendMessageBody(row, item);
     const meta = document.createElement("small");
     const when = new Date(item.at).toLocaleString();
     const waiting = item.from === "me" && item.status === "waiting" ? " · Waiting" : "";
     const expiry = item.expireAt ? ` · Until ${new Date(item.expireAt).toLocaleString()}` : "";
     meta.textContent = `${when}${waiting}${expiry}`;
-    row.append(text, meta);
+    row.append(meta);
     log.append(row);
   }
   log.scrollTop = log.scrollHeight;
@@ -357,6 +404,141 @@ function readVanishForm() {
   const unit = Number($("msg-vanish-unit")?.value) || 60;
   if (!Number.isFinite(count) || count < 1) return 0;
   return clampVanish(count * unit * 1000);
+}
+
+function previewText(item) {
+  if (item.text && item.text.trim()) return item.text;
+  if (item.media === "audio") return "Voice message";
+  if (item.media === "video") return "Video";
+  if (item.media === "image") return "Photo";
+  return "";
+}
+
+function appendMessageBody(row, item) {
+  if (item.text && item.text.trim()) {
+    const text = document.createElement("p");
+    text.textContent = item.text;
+    row.append(text);
+  }
+  if (!item.media || !item.fileId) return;
+  const holder = document.createElement("div");
+  holder.className = "msg-file";
+  const label = document.createElement("p");
+  label.textContent = previewText({ media: item.media });
+  holder.append(label);
+  row.append(holder);
+  void mountFile(holder, item);
+}
+
+function toBytes(value) {
+  if (!value) return null;
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  return null;
+}
+
+async function mountFile(holder, item) {
+  let url = fileUrls.get(item.fileId);
+  if (!url) {
+    const bytes = toBytes(await window.hushDesktop?.readMessageFile(item.fileId));
+    if (!holder.isConnected) return;
+    if (!bytes || !bytes.byteLength) {
+      const missing = document.createElement("p");
+      missing.textContent = "This file is not on this computer.";
+      holder.append(missing);
+      return;
+    }
+    url = URL.createObjectURL(new Blob([bytes], { type: item.mime || "" }));
+    fileUrls.set(item.fileId, url);
+  }
+  if (!holder.isConnected) return;
+  let node;
+  if (item.media === "image") {
+    node = document.createElement("img");
+    node.alt = "Photo";
+  } else if (item.media === "video") {
+    node = document.createElement("video");
+    node.controls = true;
+    node.playsInline = true;
+  } else {
+    node = document.createElement("audio");
+    node.controls = true;
+  }
+  node.src = url;
+  holder.append(node);
+}
+
+function forgetFile(item) {
+  if (!item || !item.fileId) return;
+  const url = fileUrls.get(item.fileId);
+  if (url) {
+    URL.revokeObjectURL(url);
+    fileUrls.delete(item.fileId);
+  }
+  void window.hushDesktop?.deleteMessageFile(item.fileId);
+}
+
+function discardListed(list) {
+  for (const item of list || []) forgetFile(item);
+}
+
+function trimThread(list) {
+  if (list.length <= MAX_THREAD) return;
+  discardListed(list.splice(0, list.length - MAX_THREAD));
+}
+
+function encodeFilePayload(meta, bytes) {
+  const header = new TextEncoder().encode(JSON.stringify(meta));
+  const out = new Uint8Array(4 + header.length + bytes.length);
+  new DataView(out.buffer).setUint32(0, header.length);
+  out.set(header, 4);
+  out.set(bytes, 4 + header.length);
+  return out;
+}
+
+function decodeFilePayload(raw) {
+  const bytes = toBytes(raw);
+  if (!bytes || bytes.length < 6) return null;
+  const headerLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
+  if (headerLength < 2 || headerLength > 2048 || 4 + headerLength >= bytes.length) return null;
+  let meta = null;
+  try {
+    meta = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + headerLength)));
+  } catch {
+    return null;
+  }
+  if (!meta || typeof meta !== "object") return null;
+  return { meta, body: bytes.subarray(4 + headerLength) };
+}
+
+function kindFromFile(file) {
+  const type = String(file.type || "").toLowerCase();
+  if (type.startsWith("image/")) return "image";
+  if (type.startsWith("video/")) return "video";
+  const name = String(file.name || "").toLowerCase();
+  if (/\.(jpe?g|png|gif|webp|bmp|avif)$/.test(name)) return "image";
+  if (/\.(mp4|webm|mov|mkv|m4v|ogv)$/.test(name)) return "video";
+  return "";
+}
+
+function mimeForFile(file, kind) {
+  const known = allowedMime(kind, file.type);
+  if (known) return known;
+  const name = String(file.name || "").toLowerCase();
+  if (kind === "image") {
+    if (name.endsWith(".png")) return "image/png";
+    if (name.endsWith(".gif")) return "image/gif";
+    if (name.endsWith(".webp")) return "image/webp";
+    if (name.endsWith(".avif")) return "image/avif";
+    if (name.endsWith(".bmp")) return "image/bmp";
+    return "image/jpeg";
+  }
+  if (name.endsWith(".webm")) return "video/webm";
+  if (name.endsWith(".mov")) return "video/quicktime";
+  if (name.endsWith(".mkv")) return "video/x-matroska";
+  if (name.endsWith(".ogv")) return "video/ogg";
+  return "video/mp4";
 }
 
 function addContact(userId, name) {
@@ -390,6 +572,7 @@ function addContact(userId, name) {
 function removeActive() {
   if (!activeUser) return;
   contacts = contacts.filter((item) => item.userId !== activeUser);
+  discardListed(threads[activeUser]);
   delete threads[activeUser];
   activeUser = "";
   remember();
@@ -398,7 +581,20 @@ function removeActive() {
 }
 
 function receiveMail(userId, payload) {
-  if (!KEY_RE.test(userId) || userId === selfId || !payload || typeof payload !== "object") return;
+  if (!KEY_RE.test(userId) || userId === selfId || payload == null) return;
+  if (typeof Blob !== "undefined" && payload instanceof Blob) {
+    void payload.arrayBuffer().then((buffer) => acceptFile(userId, new Uint8Array(buffer)));
+    return;
+  }
+  if (toBytes(payload)) {
+    void acceptFile(userId, payload);
+    return;
+  }
+  if (typeof payload !== "object") return;
+  if (payload.kind === "file-ack") {
+    markFileSent(userId, payload.id);
+    return;
+  }
   if (payload.kind === "vanish") {
     storeVanish(userId, payload.ms, false);
     return;
@@ -408,13 +604,25 @@ function receiveMail(userId, payload) {
 }
 
 async function sendControl(userId, payload) {
-  const entry = rooms.find((room) => room.id === userId);
+  const direct = rooms.find((room) => room.id === userId);
+  const home = rooms.find((room) => room.id === selfId);
+  const entry = direct || home;
   if (!entry || !online.has(userId)) return;
   try {
     await entry.mail.send(payload, { target: userId });
   } catch {
     /* A later message still carries the timer. */
   }
+}
+
+function markFileSent(userId, id) {
+  if (typeof id !== "string") return;
+  const item = (threads[userId] || []).find((entry) => entry.id === id && entry.from === "me");
+  if (!item || item.status === "sent") return;
+  item.status = "sent";
+  handedAt.delete(id);
+  remember();
+  render();
 }
 
 async function confirmClear(title, body) {
@@ -428,6 +636,7 @@ async function clearActive() {
   const userId = activeUser;
   const ok = await confirmClear("Clear this chat?", "Messages with this key are removed from this computer. The key and the name stay.");
   if (!ok) return;
+  discardListed(threads[userId]);
   delete threads[userId];
   remember();
   render();
@@ -436,6 +645,7 @@ async function clearActive() {
 async function clearAllChats() {
   const ok = await confirmClear("Clear all chats?", "Every message on this computer is removed. Your key and your contacts stay.");
   if (!ok) return;
+  for (const list of Object.values(threads)) discardListed(list);
   threads = {};
   remember();
   render();
@@ -456,10 +666,64 @@ function acceptMessage(userId, payload) {
   const list = threads[userId] || (threads[userId] = []);
   if (list.some((entry) => entry.id === item.id)) return;
   list.push(item);
-  if (list.length > MAX_THREAD) list.splice(0, list.length - MAX_THREAD);
+  trimThread(list);
   if (!activeUser) activeUser = userId;
   remember();
   render();
+}
+
+async function acceptFile(userId, raw) {
+  if (!KEY_RE.test(userId) || userId === selfId) return;
+  const decoded = decodeFilePayload(raw);
+  if (!decoded) return;
+  const media = cleanMediaKind(decoded.meta.media);
+  const mime = allowedMime(media, decoded.meta.mime);
+  const body = decoded.body;
+  if (!media || !mime || !body || body.byteLength < 1 || body.byteLength > mediaLimit(media)) return;
+  const id = typeof decoded.meta.id === "string" ? decoded.meta.id.slice(0, 80) : "";
+  if (!id) return;
+  const list = threads[userId] || (threads[userId] = []);
+  if (list.some((entry) => entry.id === id)) {
+    void sendControl(userId, { kind: "file-ack", id });
+    return;
+  }
+  const fileId = safeFileId(id);
+  const copy = new Uint8Array(body.byteLength);
+  copy.set(body);
+  const saved = await window.hushDesktop?.saveMessageFile(fileId, copy);
+  if (!saved) {
+    toast("A file arrived but could not be saved.");
+    return;
+  }
+  if (decoded.meta.vanishMs != null) storeVanish(userId, decoded.meta.vanishMs, false);
+  const item = cleanMessage({
+    id,
+    text: "",
+    at: decoded.meta.at,
+    from: "them",
+    status: "in",
+    expireAt: decoded.meta.expireAt,
+    media,
+    fileId,
+    mime,
+    name: decoded.meta.name,
+    bytes: copy.byteLength,
+  });
+  if (!item) {
+    void window.hushDesktop?.deleteMessageFile(fileId);
+    return;
+  }
+  const current = threads[userId] || (threads[userId] = []);
+  if (current.some((entry) => entry.id === item.id)) {
+    void sendControl(userId, { kind: "file-ack", id: item.id });
+    return;
+  }
+  current.push(item);
+  trimThread(current);
+  if (!activeUser) activeUser = userId;
+  remember();
+  render();
+  void sendControl(userId, { kind: "file-ack", id: item.id });
 }
 
 function refreshOnline() {
@@ -478,17 +742,40 @@ function refreshOnline() {
   online = next;
 }
 
+function queueDeliver(userId, item) {
+  const run = sendChain.then(() => deliver(userId, item), () => deliver(userId, item));
+  sendChain = run.then(() => {}, () => {});
+  return run;
+}
+
 async function deliver(userId, item) {
   const entry = rooms.find((room) => room.id === userId);
   if (!entry || !online.has(userId)) return false;
   try {
-    await entry.mail.send({
-      id: item.id,
-      text: item.text,
-      at: item.at,
-      expireAt: item.expireAt || undefined,
-      vanishMs: vanish[userId] || undefined,
-    }, { target: userId });
+    if (item.media && item.fileId) {
+      if (Date.now() - (handedAt.get(item.id) || 0) < 20000) return true;
+      const bytes = toBytes(await window.hushDesktop?.readMessageFile(item.fileId));
+      if (!bytes || !bytes.byteLength) return false;
+      await entry.mail.send(encodeFilePayload({
+        id: item.id,
+        media: item.media,
+        mime: item.mime,
+        name: item.name || "",
+        at: item.at,
+        expireAt: item.expireAt || undefined,
+        vanishMs: vanish[userId] || undefined,
+      }, bytes), { target: userId });
+      handedAt.set(item.id, Date.now());
+      return true;
+    } else {
+      await entry.mail.send({
+        id: item.id,
+        text: item.text,
+        at: item.at,
+        expireAt: item.expireAt || undefined,
+        vanishMs: vanish[userId] || undefined,
+      }, { target: userId });
+    }
     item.status = "sent";
     remember();
     render();
@@ -502,7 +789,7 @@ async function deliver(userId, item) {
 async function flush(userId) {
   const list = threads[userId] || [];
   for (const item of list) {
-    if (item.from === "me" && item.status === "waiting") await deliver(userId, item);
+    if (item.from === "me" && item.status === "waiting") await queueDeliver(userId, item);
   }
 }
 
@@ -630,6 +917,7 @@ async function resetKey() {
       identity = next;
       selfId = next.userId;
       contacts = [];
+      for (const list of Object.values(threads)) discardListed(list);
       threads = {};
       labels = {};
       vanish = {};
@@ -669,10 +957,127 @@ function sendActive(text) {
   const ttl = vanish[activeUser] || 0;
   if (ttl) item.expireAt = item.at + ttl;
   list.push(item);
-  if (list.length > MAX_THREAD) list.splice(0, list.length - MAX_THREAD);
+  trimThread(list);
   remember();
   render();
-  void deliver(activeUser, item);
+  void queueDeliver(activeUser, item);
+}
+
+async function sendMedia(userId, file, kind, mime, name) {
+  if (!KEY_RE.test(userId) || !isContact(userId)) return;
+  const media = cleanMediaKind(kind);
+  const type = allowedMime(media, mime);
+  if (!media || !type) {
+    toast("Choose a photo, a video, or a voice message.");
+    return;
+  }
+  if (file.size > mediaLimit(media)) {
+    const tooBig = media === "image" ? "That photo is too large." : media === "audio" ? "That voice message is too large." : "That video is too large.";
+    toast(tooBig);
+    return;
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!bytes.byteLength) return;
+  const id = crypto.randomUUID();
+  const saved = await window.hushDesktop?.saveMessageFile(id, bytes);
+  if (!saved) {
+    toast("That file could not be saved.");
+    return;
+  }
+  const list = threads[userId] || (threads[userId] = []);
+  const item = cleanMessage({
+    id,
+    text: "",
+    at: Date.now(),
+    from: "me",
+    status: "waiting",
+    media,
+    fileId: id,
+    mime: type,
+    name,
+    bytes: bytes.byteLength,
+  });
+  if (!item) {
+    void window.hushDesktop?.deleteMessageFile(id);
+    return;
+  }
+  const ttl = vanish[userId] || 0;
+  if (ttl) item.expireAt = item.at + ttl;
+  list.push(item);
+  trimThread(list);
+  remember();
+  render();
+  const delivered = await queueDeliver(userId, item);
+  if (!delivered) toast(online.has(userId) ? "It could not be sent yet. It stays here and will try again." : "Saved here until they are online.");
+}
+
+function stopRecorder(discard) {
+  if (!recorder) return;
+  const current = recorder;
+  current.notesDiscard = discard;
+  recorder = null;
+  window.clearTimeout(recordTimer);
+  recordTimer = 0;
+  if (current.state !== "inactive") current.stop();
+  render();
+}
+
+async function toggleVoice() {
+  if (recorder) {
+    stopRecorder(false);
+    return;
+  }
+  if (!activeUser || !isContact(activeUser) || typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+    toast("This computer cannot record a voice message.");
+    return;
+  }
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    toast("The microphone could not be used.");
+    return;
+  }
+  const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+  let next = null;
+  try {
+    next = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+  } catch {
+    for (const track of stream.getTracks()) track.stop();
+    toast("This computer cannot record a voice message.");
+    return;
+  }
+  const chunks = [];
+  const userId = activeUser;
+  recordStream = stream;
+  recorder = next;
+  next.ondataavailable = (event) => {
+    if (event.data && event.data.size) chunks.push(event.data);
+  };
+  next.onstop = () => {
+    const discard = next.notesDiscard === true;
+    const blob = new Blob(chunks, { type: "audio/webm" });
+    if (recorder === next) recorder = null;
+    for (const track of stream.getTracks()) track.stop();
+    if (recordStream === stream) recordStream = null;
+    render();
+    if (!discard && blob.size) void sendMedia(userId, blob, "audio", "audio/webm", "Voice message");
+  };
+  next.start();
+  recordTimer = window.setTimeout(() => stopRecorder(false), MAX_VOICE_MS);
+  render();
+}
+
+async function sendChosenFiles(files) {
+  const userId = activeUser;
+  for (const file of files) {
+    const kind = kindFromFile(file);
+    if (!kind) {
+      toast("Choose a photo or a video.");
+      continue;
+    }
+    await sendMedia(userId, file, kind, mimeForFile(file, kind), file.name || "");
+  }
 }
 
 export function wireMessages(notify, save, confirm) {
@@ -755,5 +1160,20 @@ export function wireMessages(notify, save, confirm) {
       event.preventDefault();
       $("msg-compose").requestSubmit();
     }
+  });
+  $("msg-voice")?.addEventListener("click", () => {
+    void toggleVoice();
+  });
+  $("msg-voice-cancel")?.addEventListener("click", () => {
+    stopRecorder(true);
+  });
+  $("msg-attach")?.addEventListener("click", () => {
+    $("msg-file")?.click();
+  });
+  $("msg-file")?.addEventListener("change", (event) => {
+    const input = event.currentTarget;
+    const files = [...(input.files || [])];
+    input.value = "";
+    void sendChosenFiles(files);
   });
 }

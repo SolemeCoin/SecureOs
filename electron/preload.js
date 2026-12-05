@@ -87,6 +87,15 @@ contextBridge.exposeInMainWorld("hushDesktop", {
   writeBrowserState(json) {
     return ipcRenderer.invoke("write-browser-state", json);
   },
+  saveMessageFile(id, bytes) {
+    return ipcRenderer.invoke("save-message-file", id, bytes);
+  },
+  readMessageFile(id) {
+    return ipcRenderer.invoke("read-message-file", id);
+  },
+  deleteMessageFile(id) {
+    return ipcRenderer.invoke("delete-message-file", id);
+  },
   sealBrowser(json, options) {
     return ipcRenderer.invoke("seal-browser", json, options && typeof options === "object" ? options : {});
   },
