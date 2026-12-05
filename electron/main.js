@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, dialog, protocol, session, net, ipcMain, shell, clipboard, webContents } = require("electron");
+const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
@@ -89,7 +90,6 @@ ipcMain.handle("set-menu-mode", (_event, mode) => {
 });
 
 const RELEASES_URL = "https://api.github.com/repos/SolemeCoin/SecureOs/releases/latest";
-const RELEASE_PAGE = "https://github.com/SolemeCoin/SecureOs/releases/latest";
 let updateCheck = null;
 
 function versionParts(value) {
@@ -110,10 +110,87 @@ function isNewerRelease(remote, local) {
   return false;
 }
 
-function releasePage(url) {
-  const page = typeof url === "string" ? url : "";
-  if (page.startsWith("https://github.com/SolemeCoin/SecureOs/releases/")) return page;
-  return RELEASE_PAGE;
+function notify(text) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("app-notice", text);
+}
+
+function archiveUrl(tag) {
+  if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("That release could not be installed.");
+  return `https://github.com/SolemeCoin/SecureOs/archive/refs/tags/${tag}.zip`;
+}
+
+const APPLY_UPDATE = `
+param(
+  [Parameter(Mandatory = $true)][int]$WaitPid,
+  [Parameter(Mandatory = $true)][string]$Source,
+  [Parameter(Mandatory = $true)][string]$Dest
+)
+$ErrorActionPreference = "Stop"
+Write-Host "Installing the Notes update."
+$deadline = (Get-Date).AddMinutes(3)
+while ((Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+  Start-Sleep -Milliseconds 500
+}
+if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) {
+  Write-Host "Notes is still open, so the update was not applied."
+  exit 1
+}
+& robocopy $Source $Dest /E /R:2 /W:1 /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+if ($LASTEXITCODE -ge 8) {
+  Write-Host "Could not copy the update."
+  exit 1
+}
+$env:PATH = "$env:ProgramFiles\\nodejs;$env:PATH"
+Set-Location -LiteralPath $Dest
+$npm = Join-Path $env:ProgramFiles "nodejs\\npm.cmd"
+if (-not (Test-Path -LiteralPath $npm)) { $npm = "npm" }
+& $npm install --include=dev
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "Could not finish installing the update."
+  exit 1
+}
+Start-Process -FilePath (Join-Path $Dest "start.bat") -WorkingDirectory $Dest
+`;
+
+async function installRelease(tag) {
+  const root = path.join(app.getPath("temp"), "notes-update");
+  const zipPath = path.join(root, "update.zip");
+  const unpacked = path.join(root, "unpacked");
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.mkdirSync(unpacked, { recursive: true });
+  notify("Downloading the update.");
+  const response = await fetch(archiveUrl(tag), {
+    headers: { "User-Agent": "Notes" },
+    redirect: "follow",
+  });
+  if (!response.ok) throw new Error("The update could not be downloaded.");
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    throw new Error("The update download was not valid.");
+  }
+  fs.writeFileSync(zipPath, bytes);
+  const tar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  const extracted = spawnSync(tar, ["-xf", zipPath, "-C", unpacked], { windowsHide: true });
+  if (extracted.status !== 0) throw new Error("The update could not be unpacked.");
+  const folders = fs.readdirSync(unpacked, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  if (folders.length !== 1) throw new Error("The update could not be unpacked.");
+  const source = path.join(unpacked, folders[0].name);
+  const manifest = JSON.parse(fs.readFileSync(path.join(source, "package.json"), "utf8"));
+  if (manifest.version !== tag.replace(/^v/, "")) throw new Error("The update did not match the release.");
+  const scriptPath = path.join(root, "apply.ps1");
+  fs.writeFileSync(scriptPath, APPLY_UPDATE.trimStart(), "utf8");
+  const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const child = spawn(powershell, [
+    "-NoProfile",
+    "-ExecutionPolicy", "Bypass",
+    "-File", scriptPath,
+    "-WaitPid", String(process.pid),
+    "-Source", source,
+    "-Dest", APP_ROOT,
+  ], { detached: true, stdio: "ignore" });
+  child.unref();
+  notify("Notes will close and reopen with the update.");
+  app.quit();
 }
 
 function checkForUpdates(manual) {
@@ -147,13 +224,28 @@ function checkForUpdates(manual) {
         type: "info",
         title: "Notes",
         message: "A new version of Notes is available.",
-        detail: `Version ${tag.replace(/^v/i, "")} is on GitHub. This copy is ${app.getVersion()}.`,
-        buttons: ["View update", "Later"],
+        detail: `Version ${tag.replace(/^v/i, "")} can be installed now. This copy is ${app.getVersion()}. Your saved files stay on this computer.`,
+        buttons: ["Install update", "Later"],
         defaultId: 0,
         cancelId: 1,
         noLink: true,
       });
-      if (choice.response === 0) await shell.openExternal(releasePage(release.html_url));
+      if (choice.response !== 0) return;
+      try {
+        await installRelease(tag);
+      } catch (error) {
+        const message = error && error.message ? error.message : "The update could not be installed.";
+        notify(message);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          await dialog.showMessageBox(mainWindow, {
+            type: "info",
+            title: "Notes",
+            message,
+            buttons: ["OK"],
+            noLink: true,
+          });
+        }
+      }
     } catch (error) {
       console.error(error);
       if (manual && mainWindow && !mainWindow.isDestroyed()) {

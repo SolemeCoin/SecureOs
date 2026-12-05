@@ -22,7 +22,7 @@ Double-click `start.bat` in this folder. If Node.js is missing, the script insta
 
 ## Updates
 
-After Notes opens, it asks GitHub whether a newer public release exists. **Help → Check for updates** does the same check. The password and your files are not sent. The repository is public so this check can run without signing in to GitHub.
+After Notes opens, it asks GitHub whether a newer public release exists. **Help → Check for updates** does the same check. **Install update** downloads that release, closes Notes, copies the new files into this folder, and opens the app again. The password and your saved files are not sent. Those files stay in `%APPDATA%\Roaming\hush`. The repository is public so this check can run without signing in to GitHub.
 
 ## Copyright
 
