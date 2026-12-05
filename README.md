@@ -22,4 +22,4 @@ Install the current Node.js LTS release, then double-click `start.bat` in this f
 
 ## Browser
 
-The browser has tabs, bookmarks, history, downloads, find, and zoom. Right-click a picture or a direct video file to save it into the encrypted files. Sign in first. Videos played only inside a page player are not a file the browser can save.
+The browser has tabs you can drag to reorder, bookmarks, history, downloads with a progress meter, find, and zoom. Ads and trackers from a built-in list are blocked. The browser menu can turn that off, clear the current site’s cookies and saved data, send a video to picture-in-picture, or fill the screen (F11). Right-click a picture or a direct video file to save it into the encrypted files. Sign in first. Videos played only inside a page player are not a file the browser can save.

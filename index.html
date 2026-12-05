@@ -157,6 +157,10 @@
             <div id="browser-suggest" class="suggest" hidden></div>
           </div>
           <div class="chrome-actions">
+            <div id="download-meter" class="download-meter" hidden>
+              <span id="download-meter-label"></span>
+              <span class="download-meter-track"><i id="download-meter-fill"></i></span>
+            </div>
             <button id="browser-home" class="icon-btn" type="button" title="Home" aria-label="Home">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 10.5 12 4l7.5 6.5V19a1 1 0 0 1-1 1h-4.2v-5.2H9.7V20H5.5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
             </button>
@@ -256,26 +260,6 @@
   </div>
 
   <div id="viewer" class="viewer" hidden>
-    <div class="viewer-bar">
-      <button id="viewer-close" class="ghost" type="button">Close</button>
-      <div class="viewer-title">
-        <strong id="viewer-title"></strong>
-        <span id="viewer-meta"></span>
-      </div>
-      <div class="top-actions viewer-tools">
-        <button id="viewer-zoom-out" class="ghost" type="button" title="Zoom out">−</button>
-        <button id="viewer-zoom-reset" class="ghost" type="button" title="Fit to window">Fit</button>
-        <button id="viewer-zoom-in" class="ghost" type="button" title="Zoom in">+</button>
-        <button id="viewer-slideshow" class="ghost" type="button">Play</button>
-        <button id="viewer-full" class="ghost" type="button">Full screen</button>
-        <label class="viewer-album">Album
-          <select id="viewer-album"></select>
-        </label>
-        <button id="viewer-fav" class="ghost" type="button">Favorite</button>
-        <button id="viewer-save" class="ghost" type="button">Save copy</button>
-        <button id="viewer-delete" class="danger" type="button">Delete</button>
-      </div>
-    </div>
     <div class="stage">
       <button id="viewer-prev" class="nav" type="button" aria-label="Previous">‹</button>
       <div class="frame">
@@ -285,6 +269,37 @@
       </div>
       <button id="viewer-next" class="nav" type="button" aria-label="Next">›</button>
     </div>
+    <div class="viewer-top">
+      <button id="viewer-close" class="viewer-btn" type="button" aria-label="Close">×</button>
+      <div class="viewer-title">
+        <strong id="viewer-title"></strong>
+        <span id="viewer-meta"></span>
+      </div>
+      <span id="viewer-count" class="viewer-count"></span>
+    </div>
+    <div class="viewer-dock">
+      <div class="viewer-cluster">
+        <button id="viewer-zoom-out" class="viewer-btn" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+        <span id="viewer-zoom-label" class="viewer-zoom">100%</span>
+        <button id="viewer-zoom-reset" class="viewer-btn" type="button" title="Fit to window">Fit</button>
+        <button id="viewer-zoom-in" class="viewer-btn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+        <button id="viewer-rotate" class="viewer-btn" type="button" title="Rotate" aria-label="Rotate">↻</button>
+      </div>
+      <div class="viewer-cluster">
+        <button id="viewer-slideshow" class="viewer-btn" type="button" title="Play" aria-label="Play">▶</button>
+        <button id="viewer-full" class="viewer-btn" type="button" title="Full screen" aria-label="Full screen">⛶</button>
+        <button id="viewer-fav" class="viewer-btn" type="button" title="Favorite" aria-label="Favorite">☆</button>
+      </div>
+      <label class="viewer-album">
+        <span class="sr-only">Album</span>
+        <select id="viewer-album"></select>
+      </label>
+      <div class="viewer-cluster">
+        <button id="viewer-save" class="viewer-btn" type="button">Save copy</button>
+        <button id="viewer-delete" class="viewer-btn danger" type="button">Delete</button>
+      </div>
+    </div>
+    <div id="viewer-strip" class="viewer-strip"></div>
   </div>
 
   <div id="modal" class="modal" hidden>

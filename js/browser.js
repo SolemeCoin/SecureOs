@@ -44,6 +44,7 @@ let suggestIndex = -1;
 let suggestItems = [];
 let panelName = "bookmarks";
 let progressTimer = 0;
+let dragTabId = 0;
 const downloads = [];
 
 function loadList(key) {
@@ -329,11 +330,82 @@ function openMenu(menu, x, y, actions) {
   menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - actions.length * 40 - 8))}px`;
 }
 
+function contentBlocking() {
+  return localStorage.getItem("hush.blockContent") !== "0";
+}
+
+function applyContentBlocker() {
+  return window.hushDesktop.setContentBlocker?.(contentBlocking());
+}
+
+function toggleContentBlocker() {
+  localStorage.setItem("hush.blockContent", contentBlocking() ? "0" : "1");
+  void applyContentBlocker();
+  toast(contentBlocking() ? "Ads and trackers are blocked." : "Ads and trackers are allowed.");
+}
+
+async function forgetCurrentSite() {
+  const tab = active();
+  const url = safeHttp(tab?.url);
+  if (!url) {
+    toast("Open a page first.");
+    return;
+  }
+  const cleared = await window.hushDesktop.forgetSite?.(url);
+  if (!cleared) {
+    toast("Could not clear data for this site.");
+    return;
+  }
+  toast("Site data cleared.");
+  try {
+    tab.frame.reload();
+  } catch {
+    /* The guest page is not attached yet. */
+  }
+}
+
+const MEDIA_SCRIPT = {
+  pip: `(() => {
+    const videos = [...document.querySelectorAll("video")];
+    const video = videos.find((item) => !item.paused && item.readyState >= 2) || videos[0];
+    if (!video) return "none";
+    if (document.pictureInPictureElement) return document.exitPictureInPicture().then(() => "exit", () => "fail");
+    if (!document.pictureInPictureEnabled || video.disablePictureInPicture) return "fail";
+    return video.requestPictureInPicture().then(() => "enter", () => "fail");
+  })()`,
+  fullscreen: `(() => {
+    if (document.fullscreenElement) return document.exitFullscreen().then(() => "exit", () => "fail");
+    const videos = [...document.querySelectorAll("video")];
+    const video = videos.find((item) => !item.paused && item.readyState >= 2) || videos[0];
+    const target = video || document.documentElement;
+    return target.requestFullscreen().then(() => "enter", () => "fail");
+  })()`,
+};
+
+async function runMediaAction(action, tab = active()) {
+  if (!tab?.frame || typeof tab.frame.executeJavaScript !== "function") {
+    if (action === "fullscreen") await window.hushDesktop.toggleFullScreen?.();
+    return;
+  }
+  let result = "fail";
+  try {
+    result = await tab.frame.executeJavaScript(MEDIA_SCRIPT[action], true);
+  } catch {
+    result = "fail";
+  }
+  if (action === "pip" && (result === "none" || result === "fail")) toast("No video on this page can use picture in picture.");
+  if (action === "fullscreen" && result === "fail") await window.hushDesktop.toggleFullScreen?.();
+}
+
 function openBrowserMenu(x, y) {
   openMenu($("browser-menu"), x, y, [
     ["Bookmarks", () => openPanel("bookmarks")],
     ["History", () => openPanel("history")],
     ["Downloads", () => openPanel("downloads")],
+    ["Full screen", () => void runMediaAction("fullscreen")],
+    ["Picture in picture", () => void runMediaAction("pip")],
+    ["Forget this site", () => void forgetCurrentSite()],
+    [contentBlocking() ? "Allow ads and trackers" : "Block ads and trackers", toggleContentBlocker],
     ["Zoom in", () => setZoom((active()?.zoom || 1) + 0.1)],
     ["Zoom out", () => setZoom((active()?.zoom || 1) - 0.1)],
     ["Reset zoom", () => setZoom(1)],
@@ -525,10 +597,29 @@ function renderDownloads(body) {
   }
 }
 
+function paintDownloadMeter() {
+  const meter = $("download-meter");
+  if (!meter) return;
+  const activeDownloads = downloads.filter((item) => item.state === "progress");
+  if (!activeDownloads.length) {
+    meter.hidden = true;
+    return;
+  }
+  const item = activeDownloads[0];
+  const total = Number(item.total) || 0;
+  const received = Number(item.received) || 0;
+  const ratio = total > 0 ? Math.min(1, received / total) : 0;
+  const name = activeDownloads.length > 1 ? `${activeDownloads.length} downloads` : (item.filename || "Download");
+  $("download-meter-label").textContent = total ? `${name} · ${Math.round(ratio * 100)}%` : name;
+  $("download-meter-fill").style.width = total ? `${Math.round(ratio * 100)}%` : "35%";
+  meter.hidden = false;
+}
+
 function upsertDownload(item) {
   const index = downloads.findIndex((row) => row.id === item.id);
   if (index >= 0) downloads[index] = { ...downloads[index], ...item };
   else downloads.unshift(item);
+  paintDownloadMeter();
   if (!$("browser-panel").hidden && panelName === "downloads") renderPanel();
 }
 
@@ -642,6 +733,7 @@ function renderTabs() {
     item.classList.toggle("pinned", tab.pinned);
     item.classList.toggle("muted", tab.muted);
     item.dataset.id = String(tab.id);
+    item.draggable = true;
     item.role = "tab";
     item.tabIndex = 0;
     item.setAttribute("aria-selected", tab.id === activeId ? "true" : "false");
@@ -663,6 +755,32 @@ function renderTabs() {
     close.setAttribute("aria-label", `Close ${labelFor(tab)}`);
     close.textContent = "×";
     item.append(title, close);
+    item.addEventListener("dragstart", (event) => {
+      if (event.target.closest(".tab-close")) {
+        event.preventDefault();
+        return;
+      }
+      dragTabId = tab.id;
+      item.classList.add("dragging");
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", String(tab.id));
+    });
+    item.addEventListener("dragend", () => {
+      dragTabId = 0;
+      item.classList.remove("dragging");
+      for (const node of document.querySelectorAll(".tab.drag-over")) node.classList.remove("drag-over");
+    });
+    item.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      item.classList.add("drag-over");
+    });
+    item.addEventListener("dragleave", () => item.classList.remove("drag-over"));
+    item.addEventListener("drop", (event) => {
+      event.preventDefault();
+      item.classList.remove("drag-over");
+      reorderTabs(dragTabId, tab.id);
+    });
     item.addEventListener("auxclick", (event) => {
       if (event.button !== 1) return;
       event.preventDefault();
@@ -676,6 +794,22 @@ function renderTabs() {
   }
   const current = list.querySelector(".tab.active");
   current?.scrollIntoView({ inline: "nearest", block: "nearest" });
+}
+
+function reorderTabs(fromId, toId) {
+  if (!fromId || fromId === toId) return;
+  const from = tabs.findIndex((tab) => tab.id === fromId);
+  const to = tabs.findIndex((tab) => tab.id === toId);
+  if (from < 0 || to < 0) return;
+  const [moved] = tabs.splice(from, 1);
+  const target = tabs.find((tab) => tab.id === toId);
+  if (target) moved.pinned = target.pinned;
+  const insertAt = tabs.findIndex((tab) => tab.id === toId);
+  tabs.splice(insertAt, 0, moved);
+  const pinned = tabs.filter((tab) => tab.pinned);
+  const rest = tabs.filter((tab) => !tab.pinned);
+  tabs.splice(0, tabs.length, ...pinned, ...rest);
+  renderTabs();
 }
 
 function selectTab(id) {
@@ -912,6 +1046,11 @@ function browserIsOpen() {
 }
 
 function handleShortcut(name) {
+  if (name === "full-screen") {
+    if (browserIsOpen()) void runMediaAction("fullscreen");
+    else void window.hushDesktop.toggleFullScreen?.();
+    return;
+  }
   if (name === "new-tab") {
     showBrowserMode();
     createTab("");
@@ -1105,6 +1244,11 @@ export function wireBrowser(notify, addImage, allowSave) {
     const tab = tabs.find((item) => item.frame.getWebContentsId?.() === payload?.contentsId) || active();
     void saveRemoteVideo(tab, payload?.url);
   });
+  window.hushDesktop.onMediaAction?.((payload) => {
+    const tab = tabs.find((item) => item.frame.getWebContentsId?.() === payload?.contentsId) || active();
+    if (payload?.action === "pip" || payload?.action === "fullscreen") void runMediaAction(payload.action, tab);
+  });
+  void applyContentBlocker();
   $("browser-url").addEventListener("input", updateSuggest);
   $("browser-url").addEventListener("keydown", (event) => {
     if ($("browser-suggest").hidden) return;

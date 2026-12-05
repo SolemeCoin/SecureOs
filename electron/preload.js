@@ -72,6 +72,21 @@ contextBridge.exposeInMainWorld("hushDesktop", {
     ipcRenderer.on("menu-command", listener);
     return () => ipcRenderer.removeListener("menu-command", listener);
   },
+  setContentBlocker(enabled) {
+    return ipcRenderer.invoke("set-content-blocker", enabled !== false);
+  },
+  forgetSite(pageUrl) {
+    return ipcRenderer.invoke("forget-site", pageUrl);
+  },
+  toggleFullScreen() {
+    return ipcRenderer.invoke("toggle-full-screen");
+  },
+  onMediaAction(callback) {
+    if (typeof callback !== "function") return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("browser-media-action", listener);
+    return () => ipcRenderer.removeListener("browser-media-action", listener);
+  },
   onOpenTab(callback) {
     if (typeof callback !== "function") return;
     ipcRenderer.on("browser-open-tab", (_event, url) => {

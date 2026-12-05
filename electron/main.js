@@ -113,6 +113,10 @@ function configureGuestBrowser() {
   guest.setPermissionRequestHandler((_contents, permission, callback) => {
     callback(permission === "fullscreen" || permission === "clipboard-sanitized-write");
   });
+  guest.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
+    if (contentBlocker && requestBlocked(details.url)) callback({ cancel: true });
+    else callback({});
+  });
   guest.on("will-download", (_event, item, webContents) => {
     const contentsId = webContents && webContents.id;
     const library = forgetLibraryDownload(contentsId);
@@ -281,6 +285,100 @@ ipcMain.handle("cover-window", () => {
   return true;
 });
 
+const BLOCKED_HOSTS = new Set([
+  "doubleclick.net",
+  "googlesyndication.com",
+  "googleadservices.com",
+  "google-analytics.com",
+  "googletagmanager.com",
+  "googletagservices.com",
+  "adservice.google.com",
+  "adnxs.com",
+  "adsrvr.org",
+  "adsafeprotected.com",
+  "amazon-adsystem.com",
+  "casalemedia.com",
+  "criteo.com",
+  "criteo.net",
+  "demdex.net",
+  "exelator.com",
+  "facebook.net",
+  "hotjar.com",
+  "mathtag.com",
+  "moatads.com",
+  "omtrdc.net",
+  "openx.net",
+  "outbrain.com",
+  "pubmatic.com",
+  "quantserve.com",
+  "rubiconproject.com",
+  "scorecardresearch.com",
+  "serving-sys.com",
+  "sharethrough.com",
+  "smartadserver.com",
+  "taboola.com",
+  "tapad.com",
+  "teads.tv",
+  "3lift.com",
+  "triplelift.com",
+  "yieldmo.com",
+  "zemanta.com",
+  "2mdn.net",
+  "adform.net",
+  "adroll.com",
+  "bluekai.com",
+  "krxd.net",
+  "mixpanel.com",
+  "segment.io",
+  "segment.com",
+  "newrelic.com",
+  "nr-data.net",
+]);
+let contentBlocker = true;
+
+function requestBlocked(rawUrl) {
+  let host = "";
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    host = url.hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const parts = host.split(".");
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    if (BLOCKED_HOSTS.has(parts.slice(index).join("."))) return true;
+  }
+  return false;
+}
+
+ipcMain.handle("set-content-blocker", (_event, enabled) => {
+  contentBlocker = enabled !== false;
+  return contentBlocker;
+});
+
+ipcMain.handle("toggle-full-screen", () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const next = !mainWindow.isFullScreen();
+  mainWindow.setFullScreen(next);
+  return next;
+});
+
+ipcMain.handle("forget-site", async (_event, pageUrl) => {
+  const href = httpUrl(pageUrl);
+  if (!href) return false;
+  const url = new URL(href);
+  const guest = session.fromPartition("persist:hush-browser");
+  await guest.clearStorageData({ origin: url.origin });
+  const cookies = await guest.cookies.get({ domain: url.hostname });
+  await Promise.all(cookies.map((cookie) => {
+    const host = String(cookie.domain || "").replace(/^\./, "");
+    const protocol = cookie.secure ? "https:" : "http:";
+    return guest.cookies.remove(`${protocol}//${host}${cookie.path || "/"}`, cookie.name);
+  }));
+  return true;
+});
+
 ipcMain.handle("show-download", (_event, savePath) => {
   if (typeof savePath !== "string" || !allowedDownloads.has(savePath)) return false;
   shell.showItemInFolder(savePath);
@@ -395,6 +493,7 @@ function shortcutName(input) {
   if (ctrl && (key === "=" || key === "+")) return "zoom-in";
   if (ctrl && key === "-") return "zoom-out";
   if (ctrl && key === "0") return "zoom-reset";
+  if (key === "f11") return "full-screen";
   if (ctrl && /^[1-9]$/.test(key)) return `tab-${key}`;
   return "";
 }
@@ -536,6 +635,12 @@ function showContextMenu(contents, params) {
       );
     } else if (params.mediaType === "video") {
       template.push({ label: "This player does not offer a video file", enabled: false });
+    }
+    if (params.mediaType === "video") {
+      template.push(
+        { label: "Picture in picture", click: () => sendToApp("browser-media-action", { action: "pip", contentsId: contents.id }) },
+        { label: "Full screen", click: () => sendToApp("browser-media-action", { action: "fullscreen", contentsId: contents.id }) }
+      );
     }
     template.push({ type: "separator" });
   }

@@ -63,6 +63,7 @@ const state = {
   viewZoom: 1,
   viewPanX: 0,
   viewPanY: 0,
+  viewRotate: 0,
   slideshow: false,
   slideTimer: 0,
   viewerUrl: null,
@@ -920,6 +921,7 @@ function resetViewTransform() {
   state.viewZoom = 1;
   state.viewPanX = 0;
   state.viewPanY = 0;
+  state.viewRotate = 0;
   paintViewTransform();
 }
 
@@ -927,18 +929,37 @@ function paintViewTransform() {
   const img = $("viewer-img");
   if (!img) return;
   const zoomed = state.viewZoom > 1.01;
+  const turned = state.viewRotate % 360 !== 0;
   img.classList.toggle("zoomed", zoomed);
-  img.style.transform = zoomed ? `translate(${state.viewPanX}px, ${state.viewPanY}px) scale(${state.viewZoom})` : "";
+  img.style.transform = zoomed || turned
+    ? `translate(${state.viewPanX}px, ${state.viewPanY}px) scale(${state.viewZoom}) rotate(${state.viewRotate}deg)`
+    : "";
+  const label = $("viewer-zoom-label");
+  if (label) label.textContent = `${Math.round(state.viewZoom * 100)}%`;
+}
+
+function paintFavorite(on) {
+  const button = $("viewer-fav");
+  if (!button) return;
+  button.textContent = on ? "★" : "☆";
+  button.classList.toggle("on", on);
+  button.title = on ? "Favorited" : "Favorite";
+  button.setAttribute("aria-label", button.title);
+}
+
+function paintSlideshowButton() {
+  const button = $("viewer-slideshow");
+  if (!button) return;
+  button.textContent = state.slideshow ? "❚❚" : "▶";
+  button.title = state.slideshow ? "Pause" : "Play";
+  button.setAttribute("aria-label", button.title);
+  button.classList.toggle("on", state.slideshow);
 }
 
 function stopSlideshow() {
   state.slideshow = false;
   clearTimeout(state.slideTimer);
-  const button = $("viewer-slideshow");
-  if (button) {
-    button.textContent = "Play";
-    button.classList.remove("on");
-  }
+  paintSlideshowButton();
 }
 
 function scheduleSlide() {
@@ -956,8 +977,7 @@ function toggleSlideshow() {
     return;
   }
   state.slideshow = true;
-  $("viewer-slideshow").textContent = "Pause";
-  $("viewer-slideshow").classList.add("on");
+  paintSlideshowButton();
   scheduleSlide();
 }
 
@@ -1277,13 +1297,15 @@ async function openViewer(id) {
       state.viewerUrl = URL.createObjectURL(blob);
       $("viewer-title").textContent = entry.meta.name;
       $("viewer-meta").textContent = `${formatBytes(entry.meta.size)} · ${new Date(entry.meta.added).toLocaleString()}${entry.meta.album ? ` · ${entry.meta.album}` : ""}`;
-      $("viewer-fav").textContent = entry.meta.favorite ? "Favorited" : "Favorite";
-      $("viewer-fav").classList.toggle("on", entry.meta.favorite);
+      paintFavorite(entry.meta.favorite);
       resetViewTransform();
       paintViewerAlbum();
-      $("viewer-zoom-in").disabled = entry.meta.kind === "video";
-      $("viewer-zoom-out").disabled = entry.meta.kind === "video";
-      $("viewer-zoom-reset").disabled = entry.meta.kind === "video";
+      const still = entry.meta.kind !== "video";
+      $("viewer-zoom-in").disabled = !still;
+      $("viewer-zoom-out").disabled = !still;
+      $("viewer-zoom-reset").disabled = !still;
+      $("viewer-rotate").disabled = !still;
+      viewer.classList.toggle("is-video", !still);
       const img = $("viewer-img");
       const video = $("viewer-video");
       $("viewer-unsupported").hidden = true;
@@ -1320,11 +1342,51 @@ async function openViewer(id) {
   });
 }
 
+function renderViewerStrip(items) {
+  const host = $("viewer-strip");
+  if (!host) return;
+  host.replaceChildren();
+  host.hidden = items.length < 2;
+  for (const entry of items) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "strip-item";
+    button.classList.toggle("on", entry.rec.id === state.viewerId);
+    button.title = entry.meta?.name || "";
+    if (entry.thumbUrl) {
+      const img = document.createElement("img");
+      img.alt = "";
+      img.src = entry.thumbUrl;
+      button.append(img);
+    } else {
+      button.textContent = entry.meta?.kind === "video" ? "Video" : "File";
+    }
+    button.addEventListener("click", () => void openViewer(entry.rec.id));
+    host.append(button);
+  }
+  host.querySelector(".strip-item.on")?.scrollIntoView({ inline: "center", block: "nearest" });
+}
+
+let viewerIdleTimer = 0;
+
+function wakeViewer() {
+  viewer.classList.remove("quiet");
+  clearTimeout(viewerIdleTimer);
+  if (viewer.hidden || viewer.classList.contains("is-video")) return;
+  viewerIdleTimer = window.setTimeout(() => {
+    if (!viewer.hidden && !viewer.classList.contains("is-video")) viewer.classList.add("quiet");
+  }, 2400);
+}
+
 function positionViewer() {
   const items = visibleItems().filter((entry) => !entry.damaged);
   const index = items.findIndex((entry) => entry.rec.id === state.viewerId);
   $("viewer-prev").disabled = index <= 0;
   $("viewer-next").disabled = index < 0 || index >= items.length - 1;
+  const count = $("viewer-count");
+  if (count) count.textContent = index >= 0 ? `${index + 1} / ${items.length}` : "";
+  renderViewerStrip(items);
+  wakeViewer();
 }
 
 function closeViewer() {
@@ -1333,6 +1395,8 @@ function closeViewer() {
   stopSlideshow();
   resetViewTransform();
   if (document.fullscreenElement === viewer) document.exitFullscreen().catch(() => {});
+  viewer.classList.remove("quiet", "is-video");
+  clearTimeout(viewerIdleTimer);
   viewer.hidden = true;
   const video = $("viewer-video");
   video.pause();
@@ -1362,10 +1426,7 @@ async function toggleFavorite(id) {
     const meta = { ...entry.meta, favorite: !entry.meta.favorite };
     await writeMeta(entry, meta, session, state.mediaKey);
     renderLibrary();
-    if (state.viewerId === id) {
-      $("viewer-fav").textContent = entry.meta.favorite ? "Favorited" : "Favorite";
-      $("viewer-fav").classList.toggle("on", entry.meta.favorite);
-    }
+    if (state.viewerId === id) paintFavorite(entry.meta.favorite);
   });
 }
 
@@ -1821,6 +1882,7 @@ function wire() {
     void openViewer(card.dataset.id);
   });
 
+  viewer.addEventListener("mousemove", wakeViewer);
   $("viewer-close").addEventListener("click", closeViewer);
   $("viewer-prev").addEventListener("click", () => stepViewer(-1));
   $("viewer-next").addEventListener("click", () => stepViewer(1));
@@ -1841,6 +1903,11 @@ function wire() {
   $("viewer-zoom-in").addEventListener("click", () => setZoom(state.viewZoom + 0.5));
   $("viewer-zoom-out").addEventListener("click", () => setZoom(state.viewZoom - 0.5));
   $("viewer-zoom-reset").addEventListener("click", resetViewTransform);
+  $("viewer-rotate").addEventListener("click", () => {
+    if ($("viewer-img").hidden) return;
+    state.viewRotate = (state.viewRotate + 90) % 360;
+    paintViewTransform();
+  });
   $("viewer-slideshow").addEventListener("click", toggleSlideshow);
   $("viewer-full").addEventListener("click", () => {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -1888,11 +1955,19 @@ function wire() {
     state.viewPanY = pan.py + event.clientY - pan.y;
     paintViewTransform();
   });
-  frame.addEventListener("pointerup", () => {
+  let viewerPointer = null;
+  frame.addEventListener("pointerup", (event) => {
+    const dragged = viewerPointer && (Math.abs(event.clientX - viewerPointer.x) > 4 || Math.abs(event.clientY - viewerPointer.y) > 4);
     pan = null;
+    viewerPointer = null;
+    if (!dragged && event.target === frame) closeViewer();
   });
   frame.addEventListener("pointercancel", () => {
     pan = null;
+    viewerPointer = null;
+  });
+  frame.addEventListener("pointerdown", (event) => {
+    viewerPointer = { x: event.clientX, y: event.clientY };
   });
   $("viewer-video").addEventListener("ended", () => {
     if (state.slideshow) stepViewer(1);
@@ -1945,6 +2020,26 @@ function wire() {
     }
     if (!viewer.hidden && event.key === "ArrowRight") stepViewer(1);
     if (!viewer.hidden && event.key === "ArrowLeft") stepViewer(-1);
+    if (!viewer.hidden && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest("button, select")) {
+      if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        setZoom(state.viewZoom + 0.5);
+      } else if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        setZoom(state.viewZoom - 0.5);
+      } else if (event.key === "0") {
+        event.preventDefault();
+        resetViewTransform();
+      } else if ((event.key === "r" || event.key === "R") && !$("viewer-img").hidden) {
+        state.viewRotate = (state.viewRotate + 90) % 360;
+        paintViewTransform();
+      } else if (event.key === "f" || event.key === "F") {
+        if (state.viewerId) void toggleFavorite(state.viewerId);
+      } else if (event.key === " ") {
+        event.preventDefault();
+        toggleSlideshow();
+      }
+    }
     if (event.key === "/" && state.mediaKey) {
       event.preventDefault();
       $("search").focus();
