@@ -36,6 +36,7 @@ let recorder = null;
 let recordStream = null;
 let recordTimer = 0;
 const fileUrls = new Map();
+const fileLoads = new Map();
 const handedAt = new Map();
 
 function enqueueNet(task) {
@@ -368,10 +369,11 @@ function render() {
       : "This key wrote to you. Add it as a contact to reply.";
     log.append(empty);
   }
+  const mediaNodes = [];
   for (const item of messages) {
     const row = document.createElement("div");
     row.className = item.from === "me" ? "msg-bubble mine" : "msg-bubble";
-    appendMessageBody(row, item);
+    const holder = appendMessageBody(row, item);
     const meta = document.createElement("small");
     const when = new Date(item.at).toLocaleString();
     const waiting = item.from === "me" && item.status === "waiting" ? " · Waiting" : "";
@@ -379,7 +381,9 @@ function render() {
     meta.textContent = `${when}${waiting}${expiry}`;
     row.append(meta);
     log.append(row);
+    if (holder) mediaNodes.push({ holder, item });
   }
+  for (const entry of mediaNodes) void mountFile(entry.holder, entry.item);
   log.scrollTop = log.scrollHeight;
 }
 
@@ -420,14 +424,14 @@ function appendMessageBody(row, item) {
     text.textContent = item.text;
     row.append(text);
   }
-  if (!item.media || !item.fileId) return;
+  if (!item.media || !item.fileId) return null;
   const holder = document.createElement("div");
   holder.className = "msg-file";
   const label = document.createElement("p");
   label.textContent = previewText({ media: item.media });
   holder.append(label);
   row.append(holder);
-  void mountFile(holder, item);
+  return holder;
 }
 
 function toBytes(value) {
@@ -438,25 +442,40 @@ function toBytes(value) {
   return null;
 }
 
-async function mountFile(holder, item) {
-  let url = fileUrls.get(item.fileId);
-  if (!url) {
-    const bytes = toBytes(await window.hushDesktop?.readMessageFile(item.fileId));
-    if (!holder.isConnected) return;
-    if (!bytes || !bytes.byteLength) {
-      const missing = document.createElement("p");
-      missing.textContent = "This file is not on this computer.";
-      holder.append(missing);
-      return;
-    }
-    url = URL.createObjectURL(new Blob([bytes], { type: item.mime || "" }));
+function loadFileUrl(item) {
+  const ready = fileUrls.get(item.fileId);
+  if (ready) return Promise.resolve(ready);
+  const pending = fileLoads.get(item.fileId);
+  if (pending) return pending;
+  const load = (async () => {
+    const raw = toBytes(await window.hushDesktop?.readMessageFile(item.fileId));
+    if (!raw || !raw.byteLength) return "";
+    const copy = new Uint8Array(raw.byteLength);
+    copy.set(raw);
+    const url = URL.createObjectURL(new Blob([copy], { type: item.mime || "" }));
     fileUrls.set(item.fileId, url);
-  }
+    return url;
+  })();
+  fileLoads.set(item.fileId, load);
+  void load.finally(() => {
+    if (fileLoads.get(item.fileId) === load) fileLoads.delete(item.fileId);
+  });
+  return load;
+}
+
+async function mountFile(holder, item) {
+  const url = await loadFileUrl(item);
   if (!holder.isConnected) return;
+  if (!url) {
+    const missing = document.createElement("p");
+    missing.textContent = "This file is not on this computer.";
+    holder.append(missing);
+    return;
+  }
   let node;
   if (item.media === "image") {
     node = document.createElement("img");
-    node.alt = "Photo";
+    node.alt = "";
   } else if (item.media === "video") {
     node = document.createElement("video");
     node.controls = true;
@@ -476,6 +495,7 @@ function forgetFile(item) {
     URL.revokeObjectURL(url);
     fileUrls.delete(item.fileId);
   }
+  fileLoads.delete(item.fileId);
   void window.hushDesktop?.deleteMessageFile(item.fileId);
 }
 
