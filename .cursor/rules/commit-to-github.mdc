@@ -1,0 +1,13 @@
+---
+description: Commit and push project changes to GitHub after each completed change
+alwaysApply: true
+---
+
+After a requested change is finished, commit it and push to the existing GitHub remote on `main`.
+
+- Do this for every completed change in this project, without waiting to be asked again.
+- Do not commit secrets, `.env` files, or `node_modules`.
+- Do not change git config. If a commit needs an identity, set it only for that command.
+- Use a short message that says why the change was made.
+- Push to `origin`. Do not force-push.
+- If there is nothing new to commit, do not make an empty commit.
