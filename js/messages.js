@@ -20,6 +20,7 @@ let online = new Set();
 let rooms = [];
 let generation = 0;
 let networkProblem = false;
+let keyError = "";
 let netTask = Promise.resolve();
 
 function enqueueNet(task) {
@@ -90,6 +91,7 @@ function showMessagesMode() {
   $("mode-messages")?.classList.add("on");
   $("library")?.classList.remove("in-browser");
   $("library")?.classList.add("in-messages");
+  if (!selfId) void connect();
   render();
 }
 
@@ -105,7 +107,7 @@ function people() {
 
 function render() {
   const self = $("msg-self");
-  if (self) self.textContent = selfId || "Creating a key…";
+  if (self) self.textContent = selfId || (keyError ? "Key unavailable" : "Creating a key…");
   const list = $("msg-contacts");
   if (!list) return;
   list.replaceChildren();
@@ -145,9 +147,11 @@ function render() {
   const compose = $("msg-compose");
   if (!activeUser) {
     if (title) title.textContent = "Messages";
-    if (presence) presence.textContent = networkProblem
-      ? "The introduction network is unavailable. Messages stay on this computer until it is back."
-      : "Share your key with someone. Add their key here. Messages are encrypted and deliver when you are both online.";
+    if (presence) presence.textContent = keyError
+      ? keyError
+      : networkProblem
+        ? "The introduction network is unavailable. Messages stay on this computer until it is back."
+        : "Share your key with someone. Add their key here. Messages are encrypted and deliver when you are both online.";
     if (log) log.replaceChildren();
     if (remove) remove.hidden = true;
     if (compose) compose.hidden = true;
@@ -309,11 +313,15 @@ async function joinNetwork() {
     if (gen !== generation) return;
     secret = exportUserIdentity(identity);
     selfId = identity.userId;
+    keyError = "";
     remember();
+    render();
   } else if (!identity) {
     identity = await importUserIdentity(secret);
     if (gen !== generation) return;
     selfId = identity.userId;
+    keyError = "";
+    render();
   }
   const ids = [selfId, ...contacts.map((item) => item.userId)];
   for (const id of ids) {
@@ -362,9 +370,11 @@ export function openMailbox(data) {
   const button = $("mode-messages");
   if (button) button.hidden = false;
   try {
+    keyError = "";
     await joinNetwork();
   } catch {
-    toast("The message key could not be opened.");
+    keyError = "The message key could not be created. Open Messages again to retry.";
+    toast(keyError);
     render();
   }
   });
@@ -452,7 +462,10 @@ export function wireMessages(notify, save, confirm) {
     void resetKey();
   });
   $("msg-copy")?.addEventListener("click", async () => {
-    if (!selfId) return;
+    if (!selfId) {
+      toast(keyError || "The key is not ready yet.");
+      return;
+    }
     try {
       await navigator.clipboard.writeText(selfId);
       toast("Key copied.");
