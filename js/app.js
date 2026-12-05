@@ -2304,7 +2304,7 @@ function wire() {
       show(library);
       $("mode-browser").click();
     } else if (command === "about") {
-      toastMessage("Notes keeps what you write on this computer. It is encrypted when you lock or quit.");
+      toastMessage("Notes keeps what you write on this computer. It is encrypted when you lock or quit. Copyright 2026 SolemeCoin. All rights reserved.");
     }
   });
   window.hushDesktop?.onShortcut?.((name) => {

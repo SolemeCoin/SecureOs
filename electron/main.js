@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, protocol, session, net, ipcMain, shell, clipboard, webContents } = require("electron");
+const { app, BrowserWindow, Menu, dialog, protocol, session, net, ipcMain, shell, clipboard, webContents } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
@@ -73,7 +73,10 @@ function installMenu() {
       },
       {
         label: "Help",
-        submenu: [{ label: "About Notes", click: () => sendMenu("about") }],
+        submenu: [
+          { label: "Check for updates", click: () => { void checkForUpdates(true); } },
+          { label: "About Notes", click: () => sendMenu("about") },
+        ],
       },
     ])
   );
@@ -84,6 +87,90 @@ ipcMain.handle("set-menu-mode", (_event, mode) => {
   installMenu();
   return true;
 });
+
+const RELEASES_URL = "https://api.github.com/repos/SolemeCoin/SecureOs/releases/latest";
+const RELEASE_PAGE = "https://github.com/SolemeCoin/SecureOs/releases/latest";
+let updateCheck = null;
+
+function versionParts(value) {
+  const pieces = String(value || "").trim().replace(/^v/i, "").split(".");
+  return [0, 1, 2].map((index) => {
+    const match = /^(\d+)/.exec(pieces[index] || "");
+    return match ? Number(match[1]) : 0;
+  });
+}
+
+function isNewerRelease(remote, local) {
+  const left = versionParts(remote);
+  const right = versionParts(local);
+  for (let index = 0; index < 3; index += 1) {
+    if (left[index] > right[index]) return true;
+    if (left[index] < right[index]) return false;
+  }
+  return false;
+}
+
+function releasePage(url) {
+  const page = typeof url === "string" ? url : "";
+  if (page.startsWith("https://github.com/SolemeCoin/SecureOs/releases/")) return page;
+  return RELEASE_PAGE;
+}
+
+function checkForUpdates(manual) {
+  if (updateCheck) return updateCheck;
+  updateCheck = (async () => {
+    try {
+      const response = await fetch(RELEASES_URL, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "Notes",
+        },
+      });
+      if (!response.ok) throw new Error(String(response.status));
+      const release = await response.json();
+      const tag = String(release.tag_name || "");
+      const newer = isNewerRelease(tag, app.getVersion());
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (!newer) {
+        if (manual) {
+          await dialog.showMessageBox(mainWindow, {
+            type: "info",
+            title: "Notes",
+            message: "Notes is up to date.",
+            buttons: ["OK"],
+            noLink: true,
+          });
+        }
+        return;
+      }
+      const choice = await dialog.showMessageBox(mainWindow, {
+        type: "info",
+        title: "Notes",
+        message: "A new version of Notes is available.",
+        detail: `Version ${tag.replace(/^v/i, "")} is on GitHub. This copy is ${app.getVersion()}.`,
+        buttons: ["View update", "Later"],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (choice.response === 0) await shell.openExternal(releasePage(release.html_url));
+    } catch (error) {
+      console.error(error);
+      if (manual && mainWindow && !mainWindow.isDestroyed()) {
+        await dialog.showMessageBox(mainWindow, {
+          type: "info",
+          title: "Notes",
+          message: "Could not check for updates.",
+          buttons: ["OK"],
+          noLink: true,
+        });
+      }
+    } finally {
+      updateCheck = null;
+    }
+  })();
+  return updateCheck;
+}
 
 function isInsideApp(filePath) {
   const resolved = path.resolve(filePath);
@@ -1037,7 +1124,11 @@ function createWindow() {
   if (startHidden) fs.rmSync(hiddenFlag, { force: true });
   mainWindow.once("ready-to-show", () => {
     mainWindow.show();
-    if (startHidden) mainWindow.minimize();
+    if (startHidden) {
+      mainWindow.minimize();
+      return;
+    }
+    setTimeout(() => { void checkForUpdates(false); }, 1200);
   });
   mainWindow.on("close", () => closePopups());
   mainWindow.on("closed", () => {

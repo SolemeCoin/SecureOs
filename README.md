@@ -20,6 +20,16 @@ Deleting that folder deletes the encrypted files. The password is not in that fo
 
 Double-click `start.bat` in this folder. If Node.js is missing, the script installs the current long-term support release. Windows asks for permission for that install. The first launch then installs the desktop shell. Later launches open the app.
 
+## Updates
+
+After Notes opens, it asks GitHub whether a newer public release exists. **Help → Check for updates** does the same check. The password and your files are not sent. The repository is public so this check can run without signing in to GitHub.
+
+## Copyright
+
+Copyright (c) 2026 SolemeCoin. All rights reserved. See `LICENSE`.
+
+Electron and Trystero are separate MIT-licensed works. See `NOTICES`.
+
 ## Browser
 
 The browser has tabs you can drag to reorder, bookmarks, history, downloads with a progress meter, find, and zoom. Ads and trackers from a built-in list are blocked. The browser menu can turn that off, clear the current site’s cookies and saved data, send a video to picture-in-picture, or fill the screen (F11). Right-click a picture or a direct video file to save it into the encrypted files. Sign in first. Videos played only inside a page player are not a file the browser can save.
