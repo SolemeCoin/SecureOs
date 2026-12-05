@@ -21,6 +21,7 @@ let rooms = [];
 let generation = 0;
 let networkProblem = false;
 let keyError = "";
+let labels = {};
 let netTask = Promise.resolve();
 
 function enqueueNet(task) {
@@ -62,9 +63,50 @@ function sanitizeThreads(value) {
   return next;
 }
 
-function contactName(userId) {
+function savedName(userId) {
   const contact = contacts.find((item) => item.userId === userId);
-  return contact && contact.name ? contact.name : userId;
+  if (contact && contact.name) return contact.name;
+  return labels[userId] || "";
+}
+
+function contactName(userId) {
+  return savedName(userId) || userId;
+}
+
+function setLabel(userId, name) {
+  if (!KEY_RE.test(userId)) return;
+  const cleaned = cleanName(name);
+  const contact = contacts.find((item) => item.userId === userId);
+  const current = contact ? contact.name : (labels[userId] || "");
+  if (current === cleaned) return;
+  if (contact) contact.name = cleaned;
+  else if (cleaned) labels[userId] = cleaned;
+  else delete labels[userId];
+  remember();
+  render();
+}
+
+function sanitizeLabels(value) {
+  const next = {};
+  if (!value || typeof value !== "object") return next;
+  for (const [userId, name] of Object.entries(value)) {
+    if (!KEY_RE.test(userId)) continue;
+    const cleaned = cleanName(name);
+    if (cleaned) next[userId] = cleaned;
+  }
+  return next;
+}
+
+function avatarLetter(userId) {
+  const name = savedName(userId);
+  const source = name || userId;
+  return source.slice(0, 1).toUpperCase();
+}
+
+function avatarHue(userId) {
+  let total = 0;
+  for (const char of userId) total = (total + char.charCodeAt(0) * 17) % 360;
+  return total;
 }
 
 function isContact(userId) {
@@ -72,7 +114,7 @@ function isContact(userId) {
 }
 
 export function exportMessagesState() {
-  return { secret, contacts, threads };
+  return { secret, contacts, threads, labels };
 }
 
 function remember() {
@@ -123,15 +165,17 @@ function render() {
     button.type = "button";
     button.className = "msg-person";
     button.classList.toggle("on", userId === activeUser);
+    const avatar = document.createElement("span");
+    avatar.className = "msg-avatar";
+    avatar.textContent = avatarLetter(userId);
+    avatar.style.background = `hsl(${avatarHue(userId)} 24% 28%)`;
     const name = document.createElement("strong");
     name.textContent = contactName(userId);
     const detail = document.createElement("small");
     const last = threads[userId]?.[threads[userId].length - 1];
     const state = online.has(userId) ? "Online" : "Offline";
     detail.textContent = last ? last.text : state;
-    const dot = document.createElement("i");
-    dot.className = online.has(userId) ? "on" : "";
-    button.append(dot, name, detail);
+    button.append(avatar, name, detail);
     button.addEventListener("click", () => {
       activeUser = userId;
       render();
@@ -140,30 +184,50 @@ function render() {
     list.append(button);
   }
 
-  const title = $("msg-title");
+  const rename = $("msg-rename");
+  const renameInput = $("msg-rename-input");
+  const keyline = $("msg-keyline");
+  const avatar = $("msg-avatar");
   const presence = $("msg-presence");
   const log = $("msg-log");
   const remove = $("msg-remove");
+  const saveContact = $("msg-save-contact");
   const compose = $("msg-compose");
   if (!activeUser) {
-    if (title) title.textContent = "Messages";
+    if (rename) rename.hidden = true;
+    if (keyline) keyline.textContent = "";
+    if (avatar) avatar.hidden = true;
     if (presence) presence.textContent = keyError
       ? keyError
       : networkProblem
         ? "The introduction network is unavailable. Messages stay on this computer until it is back."
-        : "Share your key with someone. Add their key here. Messages are encrypted and deliver when you are both online.";
-    if (log) log.replaceChildren();
+        : "Pick a conversation, or add someone with their key.";
+    if (log) {
+      log.replaceChildren();
+      const empty = document.createElement("p");
+      empty.className = "msg-empty";
+      empty.textContent = "Messages are encrypted between the two apps.";
+      log.append(empty);
+    }
     if (remove) remove.hidden = true;
+    if (saveContact) saveContact.hidden = true;
     if (compose) compose.hidden = true;
     return;
   }
-  if (title) title.textContent = contactName(activeUser);
+  if (rename) rename.hidden = false;
+  if (renameInput && document.activeElement !== renameInput) renameInput.value = savedName(activeUser);
+  if (keyline) keyline.textContent = activeUser;
+  if (avatar) {
+    avatar.hidden = false;
+    avatar.textContent = avatarLetter(activeUser);
+    avatar.style.background = `hsl(${avatarHue(activeUser)} 24% 28%)`;
+  }
   if (presence) {
-    presence.textContent = online.has(activeUser)
-      ? "Online. Encrypted directly to their app."
-      : "Not online. The message waits here until their app is open.";
+    const where = online.has(activeUser) ? "Online" : "Not online";
+    presence.textContent = isContact(activeUser) ? where : `${where}. Add them as a contact to reply.`;
   }
   if (remove) remove.hidden = !isContact(activeUser);
+  if (saveContact) saveContact.hidden = isContact(activeUser);
   if (compose) compose.hidden = !isContact(activeUser);
   if (!log) return;
   log.replaceChildren();
@@ -186,14 +250,6 @@ function render() {
     meta.textContent = item.from === "me" && item.status === "waiting" ? `${when} · Waiting` : when;
     row.append(text, meta);
     log.append(row);
-  }
-  if (!isContact(activeUser)) {
-    const save = document.createElement("button");
-    save.type = "button";
-    save.className = "primary msg-save";
-    save.textContent = "Add this key";
-    save.addEventListener("click", () => addContact(activeUser, ""));
-    log.append(save);
   }
   log.scrollTop = log.scrollHeight;
 }
@@ -218,7 +274,8 @@ function addContact(userId, name) {
     toast("Remove a contact before adding another.");
     return;
   }
-  contacts.push({ userId: key, name: cleanName(name), added: Date.now() });
+  contacts.push({ userId: key, name: cleanName(name) || labels[key] || "", added: Date.now() });
+  delete labels[key];
   activeUser = key;
   remember();
   render();
@@ -366,6 +423,7 @@ export function openMailbox(data) {
   selfId = "";
   contacts = Array.isArray(saved.contacts) ? saved.contacts.map(cleanContact).filter(Boolean).slice(0, MAX_CONTACTS) : [];
   threads = sanitizeThreads(saved.threads);
+  labels = sanitizeLabels(saved.labels);
   activeUser = contacts[0]?.userId || Object.keys(threads)[0] || "";
   const button = $("mode-messages");
   if (button) button.hidden = false;
@@ -414,6 +472,7 @@ async function resetKey() {
       selfId = next.userId;
       contacts = [];
       threads = {};
+      labels = {};
       activeUser = "";
       networkProblem = false;
       const body = $("msg-body");
@@ -475,6 +534,26 @@ export function wireMessages(notify, save, confirm) {
     } catch {
       toast("Could not copy the key.");
     }
+  });
+  $("msg-add-toggle")?.addEventListener("click", () => {
+    const form = $("msg-add");
+    if (!form) return;
+    form.hidden = !form.hidden;
+    if (!form.hidden) $("msg-key")?.focus();
+  });
+  $("msg-rename")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (activeUser) setLabel(activeUser, $("msg-rename-input").value);
+  });
+  $("msg-rename-input")?.addEventListener("blur", () => {
+    const userId = activeUser;
+    const name = $("msg-rename-input").value;
+    if (!userId) return;
+    setTimeout(() => setLabel(userId, name), 0);
+  });
+  $("msg-save-contact")?.addEventListener("click", () => {
+    if (!activeUser) return;
+    addContact(activeUser, $("msg-rename-input")?.value || savedName(activeUser));
   });
   $("msg-add")?.addEventListener("submit", (event) => {
     event.preventDefault();

@@ -234,32 +234,45 @@
     </div>
     <div id="messages-view" hidden>
       <aside class="msg-side">
-        <div class="msg-own">
-          <span>Your key</span>
-          <code id="msg-self">Creating a key…</code>
-          <div class="msg-own-actions">
-            <button id="msg-copy" class="msg-text" type="button">Copy key</button>
-            <button id="msg-reset" class="msg-text" type="button">Delete chats and new key</button>
-          </div>
+        <div class="msg-side-head">
+          <strong>Messages</strong>
+          <button id="msg-add-toggle" class="msg-chip" type="button">Add</button>
         </div>
-        <form id="msg-add" class="msg-add">
+        <form id="msg-add" class="msg-add" hidden>
           <input id="msg-key" type="text" placeholder="Their key" autocomplete="off" spellcheck="false">
           <input id="msg-name" type="text" placeholder="Name" autocomplete="off" maxlength="40">
           <button class="primary" type="submit">Add contact</button>
         </form>
         <div id="msg-contacts" class="msg-contacts"></div>
+        <div class="msg-own">
+          <span>Your key</span>
+          <code id="msg-self">Creating a key…</code>
+          <div class="msg-own-actions">
+            <button id="msg-copy" class="msg-chip" type="button">Copy</button>
+            <button id="msg-reset" class="msg-chip" type="button">New key</button>
+          </div>
+        </div>
       </aside>
       <section class="msg-main">
         <header class="msg-head">
-          <div>
-            <strong id="msg-title">Messages</strong>
-            <p id="msg-presence"></p>
+          <div class="msg-identity">
+            <span id="msg-avatar" class="msg-avatar" hidden></span>
+            <div class="msg-identity-copy">
+              <form id="msg-rename" class="msg-rename">
+                <input id="msg-rename-input" type="text" placeholder="Name this key" maxlength="40" autocomplete="off" aria-label="Name">
+              </form>
+              <p id="msg-keyline"></p>
+              <p id="msg-presence"></p>
+            </div>
           </div>
-          <button id="msg-remove" class="msg-text" type="button" hidden>Remove</button>
+          <div class="msg-head-actions">
+            <button id="msg-save-contact" class="msg-chip" type="button" hidden>Add contact</button>
+            <button id="msg-remove" class="msg-chip" type="button" hidden>Remove</button>
+          </div>
         </header>
         <div id="msg-log" class="msg-log"></div>
         <form id="msg-compose" class="msg-compose">
-          <textarea id="msg-body" rows="2" placeholder="Write a message" maxlength="4000"></textarea>
+          <textarea id="msg-body" rows="1" placeholder="Write a message" maxlength="4000"></textarea>
           <button class="primary" type="submit">Send</button>
         </form>
       </section>
