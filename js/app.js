@@ -545,6 +545,7 @@ function lockVault(silent) {
   resetViewTransform();
   clearBusy();
   openNotes();
+  window.hushDesktop?.closePopups?.();
   armIdle();
 }
 

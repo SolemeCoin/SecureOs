@@ -6,6 +6,7 @@ const { pathToFileURL } = require("url");
 const APP_ROOT = path.resolve(__dirname, "..");
 app.setPath("userData", path.join(app.getPath("appData"), "hush"));
 app.setName("Notes");
+app.userAgentFallback = app.userAgentFallback.replace(/\sElectron\/\S+/, "");
 const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js", ".svg", ".png", ".webp", ".ico"]);
 
 protocol.registerSchemesAsPrivileged([
@@ -108,10 +109,28 @@ function serveApp(request) {
 
 function configureGuestBrowser() {
   const guest = session.fromPartition("persist:hush-browser");
-  const chromeAgent = session.defaultSession.getUserAgent().replace(/\sElectron\/\S+/, "");
-  guest.setUserAgent(chromeAgent);
+  guest.setUserAgent(app.userAgentFallback);
+  const allowedPermissions = new Set([
+    "clipboard-read",
+    "clipboard-sanitized-write",
+    "display-capture",
+    "fullscreen",
+    "geolocation",
+    "idle-detection",
+    "media",
+    "mediaKeySystem",
+    "midi",
+    "notifications",
+    "pointerLock",
+    "keyboardLock",
+    "speaker-selection",
+    "storage-access",
+    "top-level-storage-access",
+    "window-management",
+  ]);
+  guest.setPermissionCheckHandler((_contents, permission) => allowedPermissions.has(permission));
   guest.setPermissionRequestHandler((_contents, permission, callback) => {
-    callback(permission === "fullscreen" || permission === "clipboard-sanitized-write");
+    callback(allowedPermissions.has(permission));
   });
   guest.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
     if (contentBlocker && requestBlocked(details.url)) callback({ cancel: true });
@@ -281,7 +300,13 @@ ipcMain.handle("open-download", (_event, savePath) => {
 
 ipcMain.handle("cover-window", () => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
+  closePopups();
   mainWindow.minimize();
+  return true;
+});
+
+ipcMain.handle("close-popups", () => {
+  closePopups();
   return true;
 });
 
@@ -302,7 +327,6 @@ const BLOCKED_HOSTS = new Set([
   "criteo.net",
   "demdex.net",
   "exelator.com",
-  "facebook.net",
   "hotjar.com",
   "mathtag.com",
   "moatads.com",
@@ -585,7 +609,7 @@ function showContextMenu(contents, params) {
   const source = httpUrl(params.srcURL);
   const selected = typeof params.selectionText === "string" ? params.selectionText.trim() : "";
   const template = [];
-  const onPage = contents.getType() === "webview";
+  const onPage = isGuestPage(contents);
 
   if (params.misspelledWord && Array.isArray(params.dictionarySuggestions)) {
     for (const suggestion of params.dictionarySuggestions.slice(0, 6)) {
@@ -675,23 +699,102 @@ function showContextMenu(contents, params) {
   popupMenu(template);
 }
 
+function isGuestPage(contents) {
+  if (!contents || contents.isDestroyed()) return false;
+  if (contents.getType() === "webview") return true;
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && contents.id !== mainWindow.webContents.id);
+}
+
+function guestUrlAllowed(url) {
+  if (!url || url === "about:blank") return true;
+  return /^https?:/i.test(url);
+}
+
+function popupSize(features) {
+  const size = { width: 500, height: 720 };
+  for (const part of String(features || "").split(",")) {
+    const [rawKey, rawValue] = part.split("=");
+    const key = String(rawKey || "").trim();
+    const value = Number(rawValue);
+    if (!Number.isFinite(value)) continue;
+    if (key === "width") size.width = Math.min(1200, Math.max(320, Math.round(value)));
+    if (key === "height") size.height = Math.min(1000, Math.max(360, Math.round(value)));
+  }
+  return size;
+}
+
+function closePopups() {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win !== mainWindow && !win.isDestroyed()) win.close();
+  }
+}
+
+function preparePopup(child) {
+  if (!child || child.isDestroyed()) return;
+  const pinTitle = (event) => {
+    if (event) event.preventDefault();
+    if (!child.isDestroyed()) child.setTitle("Notes");
+  };
+  child.setTitle("Notes");
+  child.on("page-title-updated", pinTitle);
+  const popupContents = child.webContents;
+  popupContents.setWindowOpenHandler((details) => openGuestWindow(details));
+  popupContents.on("context-menu", (event, params) => {
+    event.preventDefault();
+    showContextMenu(popupContents, params);
+  });
+  popupContents.on("will-navigate", (event, url) => {
+    if (!guestUrlAllowed(url)) event.preventDefault();
+  });
+  popupContents.on("will-redirect", (event, url) => {
+    if (!guestUrlAllowed(url)) event.preventDefault();
+  });
+  popupContents.on("did-create-window", (next) => preparePopup(next));
+}
+
+function openGuestWindow(details) {
+  const url = details.url || "";
+  if (url && !guestUrlAllowed(url)) return { action: "deny" };
+  const asTab = details.disposition === "foreground-tab" || details.disposition === "background-tab";
+  if (asTab && /^https?:/i.test(url)) {
+    sendToApp("browser-open-tab", url);
+    return { action: "deny" };
+  }
+  const size = popupSize(details.features);
+  return {
+    action: "allow",
+    overrideBrowserWindowOptions: {
+      width: size.width,
+      height: size.height,
+      minWidth: 320,
+      minHeight: 360,
+      parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+      autoHideMenuBar: true,
+      backgroundColor: "#ffffff",
+      title: "Notes",
+      icon: path.join(APP_ROOT, "icon.png"),
+    },
+  };
+}
+
 function lockNavigation(contents) {
+  const guest = contents.getType() === "webview";
   contents.on("context-menu", (event, params) => {
-    if (contents.getType() === "webview") event.preventDefault();
+    if (guest || isGuestPage(contents)) event.preventDefault();
     showContextMenu(contents, params);
   });
-  contents.setWindowOpenHandler(({ url }) => {
-    if (contents.getType() === "webview" && /^https?:/i.test(url)) sendToApp("browser-open-tab", url);
-    return { action: "deny" };
-  });
-  contents.on("before-input-event", (event, input) => {
-    const name = shortcutName(input);
-    if (!name) return;
-    event.preventDefault();
-    sendToApp("browser-shortcut", name);
-  });
+  if (guest) {
+    contents.setWindowOpenHandler((details) => openGuestWindow(details));
+    contents.on("did-create-window", (child) => preparePopup(child));
+    contents.on("before-input-event", (event, input) => {
+      const name = shortcutName(input);
+      if (!name) return;
+      event.preventDefault();
+      sendToApp("browser-shortcut", name);
+    });
+  }
   const allow = (url) => {
-    if (contents.getType() === "webview") return /^https?:/i.test(url) || url === "about:blank";
+    if (guest) return guestUrlAllowed(url);
     return url.startsWith("hush://app/");
   };
   contents.on("will-navigate", (event, url) => {
@@ -732,6 +835,7 @@ function createWindow() {
     console.error(`Notes failed to load ${url}: ${code} ${description}`);
   });
   mainWindow.once("ready-to-show", () => mainWindow.show());
+  mainWindow.on("close", () => closePopups());
   mainWindow.on("closed", () => {
     mainWindow = null;
   });

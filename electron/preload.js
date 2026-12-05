@@ -19,6 +19,9 @@ contextBridge.exposeInMainWorld("hushDesktop", {
   coverWindow() {
     return ipcRenderer.invoke("cover-window");
   },
+  closePopups() {
+    return ipcRenderer.invoke("close-popups");
+  },
   onSaveImage(callback) {
     if (typeof callback !== "function") return () => {};
     const listener = (_event, payload) => callback(payload);

@@ -921,6 +921,8 @@ function createTab(url, focusAddress = true) {
   const destination = safeHttp(url);
   frame.className = "browser-frame";
   frame.setAttribute("partition", "persist:hush-browser");
+  frame.setAttribute("allowpopups", "true");
+  frame.allowpopups = true;
   frame.setAttribute("webpreferences", "contextIsolation=yes,nodeIntegration=no,sandbox=no");
   frame.setAttribute("src", destination || "about:blank");
   const tab = {
