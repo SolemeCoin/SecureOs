@@ -1211,44 +1211,51 @@ input:focus, select:focus, button:focus-visible {
   position: fixed;
   inset: 0;
   z-index: 20;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   background: #07090b;
   color: var(--text);
 }
 .viewer .stage {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
+  position: relative;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: stretch;
 }
 .viewer .frame {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   height: 100%;
-  display: grid;
-  place-items: center;
+  position: relative;
   overflow: hidden;
 }
 .viewer .frame img,
 .viewer .frame video {
-  max-height: calc(100vh - 150px);
-  max-width: min(100%, calc(100vw - 120px));
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: auto;
+  height: auto;
+  max-height: 100%;
+  max-width: calc(100% - 128px);
   object-fit: contain;
   transform-origin: center center;
   transition: transform 120ms ease;
 }
+.viewer.quiet .frame img,
+.viewer.quiet .frame video { max-width: 100%; }
 .viewer .frame img.zoomed { cursor: grab; transition: none; }
 .viewer-top {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
+  position: relative;
   z-index: 2;
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 16px 18px 36px;
-  background: linear-gradient(rgba(7, 9, 11, 0.88), transparent);
+  padding: 10px 14px;
+  background: #07090b;
 }
 .viewer-title { flex: 1; min-width: 0; }
 .viewer-title strong, .viewer-title span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1256,15 +1263,16 @@ input:focus, select:focus, button:focus-visible {
 .viewer-title span { color: var(--muted); font-size: 12px; }
 .viewer-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .viewer-dock {
-  position: absolute;
-  left: 50%;
-  bottom: 92px;
+  position: relative;
   z-index: 2;
-  transform: translateX(-50%);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  width: max-content;
   max-width: calc(100% - 24px);
+  margin: 0 auto 8px;
   padding: 6px;
   border-radius: 16px;
   background: rgba(18, 22, 27, 0.9);
@@ -1305,16 +1313,13 @@ input:focus, select:focus, button:focus-visible {
   padding: 0 8px;
 }
 .viewer-strip {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  position: relative;
   z-index: 2;
   display: flex;
   gap: 8px;
   overflow-x: auto;
-  padding: 8px 16px 14px;
-  background: linear-gradient(transparent, rgba(7, 9, 11, 0.94) 28%);
+  padding: 8px 16px 12px;
+  background: #07090b;
 }
 .strip-item {
   width: 64px;
@@ -1344,18 +1349,20 @@ input:focus, select:focus, button:focus-visible {
   line-height: 1;
 }
 .viewer .nav:hover { background: rgba(18, 22, 27, 0.92); }
-#viewer-prev { left: 14px; }
-#viewer-next { right: 14px; }
+#viewer-prev { left: 8px; }
+#viewer-next { right: 8px; }
 .viewer .nav:disabled { opacity: 0.25; }
 .viewer-top, .viewer-dock, .viewer-strip, .viewer .nav { transition: opacity 180ms ease; }
 .viewer.quiet .viewer-top,
 .viewer.quiet .viewer-dock,
 .viewer.quiet .viewer-strip,
 .viewer.quiet .nav { opacity: 0; pointer-events: none; }
-.viewer.is-video.quiet .viewer-top,
-.viewer.is-video.quiet .viewer-dock,
-.viewer.is-video.quiet .viewer-strip,
-.viewer.is-video.quiet .nav { opacity: 1; pointer-events: auto; }
+.viewer .frame video::-webkit-media-controls-panel {
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.viewer .frame video:hover::-webkit-media-controls-panel,
+.viewer .frame video:focus-within::-webkit-media-controls-panel { opacity: 1; }
 .viewer:fullscreen { background: #07090b; }
 
 .modal {
