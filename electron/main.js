@@ -9,6 +9,7 @@ const APP_ROOT = path.resolve(__dirname, "..");
 app.setPath("userData", path.join(app.getPath("appData"), "hush"));
 app.setName("Notes");
 app.userAgentFallback = app.userAgentFallback.replace(/\sElectron\/\S+/, "");
+app.commandLine.appendSwitch("force-webrtc-ip-handling-policy", "default_public_interface_only");
 const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js", ".mjs", ".svg", ".png", ".webp", ".ico"]);
 
 protocol.registerSchemesAsPrivileged([
