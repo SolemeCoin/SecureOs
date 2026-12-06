@@ -10,6 +10,7 @@ app.setPath("userData", path.join(app.getPath("appData"), "hush"));
 app.setName("Notes");
 app.userAgentFallback = app.userAgentFallback.replace(/\sElectron\/\S+/, "");
 app.commandLine.appendSwitch("force-webrtc-ip-handling-policy", "default_public_interface_only");
+app.commandLine.appendSwitch("enable-features", "EncryptedClientHello");
 const ALLOWED_EXTENSIONS = new Set([".html", ".css", ".js", ".mjs", ".svg", ".png", ".webp", ".ico"]);
 
 protocol.registerSchemesAsPrivileged([
@@ -370,6 +371,39 @@ const TRACKING_PARAMS = new Set([
   "vero_id", "vero_conv", "_kx", "li_fat_id", "epik", "srsltid",
 ]);
 
+function isLocalHostname(hostname) {
+  const host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (host === "0.0.0.0" || host === "::" || host === "::1") return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const parts = [v4[1], v4[2], v4[3], v4[4]].map(Number);
+    if (parts.some((part) => part > 255)) return false;
+    if (parts[0] === 10 || parts[0] === 127) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    return false;
+  }
+  if (host.includes(":")) return host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd");
+  return false;
+}
+
+function upgradedHttps(raw) {
+  let url;
+  try {
+    url = new URL(String(raw || ""));
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "http:") return "";
+  if (url.port && url.port !== "80") return "";
+  if (isLocalHostname(url.hostname)) return "";
+  url.protocol = "https:";
+  url.port = "";
+  return url.toString();
+}
+
 function cleanTrackingUrl(raw) {
   let url;
   try {
@@ -513,6 +547,12 @@ function configureGuestBrowser() {
     callback({ responseHeaders: headers });
   });
   guest.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
+    const secureUrl = upgradedHttps(details.url);
+    if (secureUrl && secureUrl !== details.url) {
+      if (details.method === "GET" || details.method === "HEAD") callback({ redirectURL: secureUrl });
+      else callback({ cancel: true });
+      return;
+    }
     if (details.resourceType === "ping") {
       callback({ cancel: true });
       return;
@@ -1601,6 +1641,14 @@ if (!singleInstance) {
   });
 
   app.whenReady().then(() => {
+    app.configureHostResolver({
+      enableBuiltInResolver: true,
+      secureDnsMode: "secure",
+      secureDnsServers: [
+        "https://dns.mullvad.net/dns-query",
+        "https://dns10.quad9.net/dns-query",
+      ],
+    });
     const appPermissions = new Set(["media", "clipboard-sanitized-write", "clipboard-read"]);
     session.defaultSession.setPermissionCheckHandler((_contents, permission) => appPermissions.has(permission));
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => {
