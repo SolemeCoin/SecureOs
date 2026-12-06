@@ -153,6 +153,46 @@ if ($LASTEXITCODE -ne 0) {
 Start-Process -FilePath (Join-Path $Dest "start.bat") -WorkingDirectory $Dest
 `;
 
+const APPLY_PORTABLE = `
+param(
+  [Parameter(Mandatory = $true)][int]$WaitPid,
+  [Parameter(Mandatory = $true)][int]$ParentPid,
+  [Parameter(Mandatory = $true)][string]$Source,
+  [Parameter(Mandatory = $true)][string]$Dest
+)
+$ErrorActionPreference = "Stop"
+function Wait-Gone([int]$ProcessId) {
+  if ($ProcessId -le 0) { return }
+  $deadline = (Get-Date).AddMinutes(3)
+  while ((Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 400
+  }
+}
+Wait-Gone $WaitPid
+Wait-Gone $ParentPid
+Start-Sleep -Milliseconds 800
+$destDir = Split-Path -Parent $Dest
+$staged = Join-Path $destDir ".notes-update.exe"
+Copy-Item -LiteralPath $Source -Destination $staged -Force
+$replaced = $false
+foreach ($try in 1..30) {
+  try {
+    if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force -ErrorAction Stop }
+    Move-Item -LiteralPath $staged -Destination $Dest -Force -ErrorAction Stop
+    $replaced = $true
+    break
+  } catch {
+    Start-Sleep -Milliseconds 500
+  }
+}
+if (-not $replaced) {
+  Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+  Write-Host "Could not replace Notes."
+  exit 1
+}
+Start-Process -FilePath $Dest -WorkingDirectory $destDir
+`;
+
 async function installRelease(tag) {
   const root = path.join(app.getPath("temp"), "notes-update");
   const zipPath = path.join(root, "update.zip");
@@ -194,6 +234,63 @@ async function installRelease(tag) {
   app.quit();
 }
 
+function portableExePath() {
+  const raw = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (typeof raw !== "string" || !raw) return "";
+  const resolved = path.resolve(raw);
+  if (!path.isAbsolute(resolved) || path.extname(resolved).toLowerCase() !== ".exe") return "";
+  if (!fs.existsSync(resolved)) return "";
+  return resolved;
+}
+
+function portableDownloadUrl(tag) {
+  if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("That release could not be installed.");
+  return `https://github.com/SolemeCoin/SecureOs/releases/download/${tag}/Notes-${tag.slice(1)}.exe`;
+}
+
+async function installPortableRelease(release) {
+  const tag = String(release && release.tag_name || "");
+  const dest = portableExePath();
+  if (!dest) throw new Error("This copy cannot replace its own app file.");
+  const assetName = `Notes-${tag.slice(1)}.exe`;
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  if (!assets.some((asset) => asset && asset.name === assetName)) {
+    throw new Error("That release does not include an app file.");
+  }
+  const root = path.join(app.getPath("temp"), "notes-exe-update");
+  const downloadPath = path.join(root, assetName);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.mkdirSync(root, { recursive: true });
+  notify("Downloading the update.");
+  const response = await fetch(portableDownloadUrl(tag), {
+    headers: { "User-Agent": "Notes", Accept: "application/octet-stream" },
+    redirect: "follow",
+  });
+  if (!response.ok) throw new Error("The update could not be downloaded.");
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length < 30 * 1024 * 1024 || bytes.length > 400 * 1024 * 1024) {
+    throw new Error("The update download was not valid.");
+  }
+  if (bytes[0] !== 0x4d || bytes[1] !== 0x5a) throw new Error("The update download was not valid.");
+  fs.writeFileSync(downloadPath, bytes);
+  const scriptPath = path.join(root, "apply-exe.ps1");
+  fs.writeFileSync(scriptPath, APPLY_PORTABLE.trimStart(), "utf8");
+  const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const parentPid = Number.isInteger(process.ppid) && process.ppid !== process.pid ? process.ppid : 0;
+  const child = spawn(powershell, [
+    "-NoProfile",
+    "-ExecutionPolicy", "Bypass",
+    "-File", scriptPath,
+    "-WaitPid", String(process.pid),
+    "-ParentPid", String(parentPid),
+    "-Source", downloadPath,
+    "-Dest", dest,
+  ], { detached: true, stdio: "ignore" });
+  child.unref();
+  notify("Notes will close and reopen with the update.");
+  app.quit();
+}
+
 function checkForUpdates(manual) {
   if (updateCheck) return updateCheck;
   updateCheck = (async () => {
@@ -226,22 +323,17 @@ function checkForUpdates(manual) {
         title: "Notes",
         message: "A new version of Notes is available.",
         detail: app.isPackaged
-          ? `Version ${tag.replace(/^v/i, "")} is ready to download. This copy is ${app.getVersion()}. Your saved files stay on this computer.`
+          ? `Version ${tag.replace(/^v/i, "")} replaces this app file. Your saved files stay on this computer.`
           : `Version ${tag.replace(/^v/i, "")} can be installed now. This copy is ${app.getVersion()}. Your saved files stay on this computer.`,
-        buttons: [app.isPackaged ? "Download" : "Install update", "Later"],
+        buttons: ["Install update", "Later"],
         defaultId: 0,
         cancelId: 1,
         noLink: true,
       });
-      if (choice.response === 0 && app.isPackaged) {
-        if (/^v\d+\.\d+\.\d+$/.test(tag)) {
-          await shell.openExternal(`https://github.com/SolemeCoin/SecureOs/releases/tag/${tag}`);
-        }
-        return;
-      }
       if (choice.response !== 0) return;
       try {
-        await installRelease(tag);
+        if (app.isPackaged) await installPortableRelease(release);
+        else await installRelease(tag);
       } catch (error) {
         const message = error && error.message ? error.message : "The update could not be installed.";
         notify(message);
