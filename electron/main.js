@@ -79,7 +79,18 @@ function installMenu() {
         label: "Help",
         submenu: [
           { label: "Check for updates", click: () => { void checkForUpdates(true); } },
-          { label: "About Notes", click: () => sendMenu("about") },
+          { label: "About Notes", click: () => {
+            dialog.showMessageBox({
+              type: "info",
+              title: "Notes",
+              message: `Notes ${app.getVersion()}`,
+              detail: menuSignedIn
+                ? "Notes keeps what you write on this computer. It is encrypted when you lock or quit. Copyright 2026 SolemeCoin. All rights reserved."
+                : "Notes keeps what you write on this computer. Copyright 2026 SolemeCoin. All rights reserved.",
+              buttons: ["OK"],
+              noLink: true,
+            });
+          } },
         ],
       },
     ])
@@ -298,7 +309,7 @@ function checkForUpdates(manual) {
           await dialog.showMessageBox(mainWindow, {
             type: "info",
             title: "Notes",
-            message: "Notes is up to date.",
+            message: `Notes ${app.getVersion()} is up to date.`,
             buttons: ["OK"],
             noLink: true,
           });
