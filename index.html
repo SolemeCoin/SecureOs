@@ -92,13 +92,31 @@
 
   <div id="desk" class="desk" hidden>
     <aside class="note-rail">
-      <div class="note-brand">Notes<span id="note-wait" class="note-wait" hidden></span></div>
-      <button id="note-new" class="ghost" type="button">New note</button>
+      <div class="note-rail-head">
+        <div class="note-brand">Notes<span id="note-wait" class="note-wait" hidden></span></div>
+        <button id="note-new" type="button" aria-label="New note">+</button>
+      </div>
+      <input id="note-search" type="search" placeholder="Search notes" autocomplete="off" aria-label="Search notes">
       <div id="note-list" class="note-list"></div>
     </aside>
     <section class="note-main">
+      <div id="note-tools" class="note-tools">
+        <button class="note-tool" type="button" data-mark="h">Heading</button>
+        <button class="note-tool" type="button" data-mark="b">Bold</button>
+        <button class="note-tool" type="button" data-mark="i">Italic</button>
+        <button class="note-tool" type="button" data-mark="list">List</button>
+        <button class="note-tool" type="button" data-mark="check">Check</button>
+        <span class="note-tool-gap"></span>
+        <button id="note-pin" class="note-tool" type="button">Pin</button>
+        <button id="note-copy" class="note-tool" type="button">Duplicate</button>
+        <button id="note-delete" class="note-tool" type="button">Delete</button>
+      </div>
       <input id="note-title" type="text" placeholder="Title" autocomplete="off" spellcheck="true">
       <textarea id="note-body" placeholder="Start writing…" spellcheck="true"></textarea>
+      <footer class="note-meta">
+        <span id="note-count"></span>
+        <span id="note-when"></span>
+      </footer>
     </section>
   </div>
 

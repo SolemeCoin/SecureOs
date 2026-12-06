@@ -155,6 +155,7 @@ function syncMenu() {
 
 let notes = [];
 let noteId = "";
+let noteQuery = "";
 let noteSaveTimer = 0;
 let sealTimer = 0;
 let browserWarning = "";
@@ -188,6 +189,7 @@ function captureNoteFields() {
   const title = $("note-title");
   const body = $("note-body");
   if (!current || !title || !body) return;
+  if (current.title === title.value && current.body === body.value) return;
   current.title = title.value;
   current.body = body.value;
   current.updated = Date.now();
@@ -278,10 +280,55 @@ function noteLabel(note) {
   return line ? line.slice(0, 48) : "New note";
 }
 
+function notePreview(note) {
+  const title = String(note.title || "").trim();
+  const line = String(note.body || "")
+    .split("\n")
+    .map((part) => part.trim())
+    .find((part) => part && part !== title);
+  return line ? line.slice(0, 90) : "No text yet";
+}
+
+function noteWhen(at) {
+  const date = new Date(at || Date.now());
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) {
+    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  const options = { month: "short", day: "numeric" };
+  if (date.getFullYear() !== now.getFullYear()) options.year = "numeric";
+  return date.toLocaleDateString([], options);
+}
+
+function noteStats(text) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean).length;
+  return words === 1 ? "1 word" : `${words} words`;
+}
+
+function orderedNotes() {
+  const query = noteQuery.trim().toLowerCase();
+  return [...notes]
+    .filter((note) => !query || `${note.title || ""}\n${note.body || ""}`.toLowerCase().includes(query))
+    .sort((a, b) => {
+      const pin = Number(Boolean(b.pin)) - Number(Boolean(a.pin));
+      if (pin) return pin;
+      return (b.updated || 0) - (a.updated || 0);
+    });
+}
+
 function renderNotes() {
   const list = $("note-list");
   list.replaceChildren();
-  const ordered = [...notes].sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const ordered = orderedNotes();
+  if (!ordered.length) {
+    const empty = document.createElement("p");
+    empty.className = "note-empty";
+    empty.textContent = noteQuery.trim() ? "No notes match." : "No notes yet.";
+    list.append(empty);
+  }
   for (const note of ordered) {
     const button = document.createElement("button");
     button.type = "button";
@@ -289,25 +336,44 @@ function renderNotes() {
     button.classList.toggle("on", note.id === noteId);
     const title = document.createElement("strong");
     title.textContent = noteLabel(note);
+    const preview = document.createElement("span");
+    preview.className = "note-preview";
+    preview.textContent = notePreview(note);
     const when = document.createElement("small");
-    when.textContent = new Date(note.updated || Date.now()).toLocaleDateString();
-    button.append(title, when);
+    when.textContent = note.pin ? `Pinned · ${noteWhen(note.updated)}` : noteWhen(note.updated);
+    button.append(title, preview, when);
     button.addEventListener("click", () => selectNote(note.id));
     list.append(button);
   }
   const current = notes.find((note) => note.id === noteId);
   const title = $("note-title");
   const body = $("note-body");
-  if (document.activeElement !== title) title.value = current ? current.title : "";
-  if (document.activeElement !== body) body.value = current ? current.body : "";
+  if (title && document.activeElement !== title) title.value = current ? current.title : "";
+  if (body && document.activeElement !== body) body.value = current ? current.body : "";
+  const pin = $("note-pin");
+  if (pin) {
+    pin.textContent = current?.pin ? "Pinned" : "Pin";
+    pin.classList.toggle("on", Boolean(current?.pin));
+  }
+  const count = $("note-count");
+  if (count) count.textContent = noteStats(body ? body.value : current?.body || "");
+  const when = $("note-when");
+  if (when) when.textContent = current ? `Edited ${noteWhen(current.updated)}` : "";
 }
 
 function selectNote(id) {
+  if (id === noteId) return;
+  captureNoteFields();
   noteId = id;
   renderNotes();
+  $("note-body")?.focus();
 }
 
 function createNote() {
+  captureNoteFields();
+  noteQuery = "";
+  const search = $("note-search");
+  if (search) search.value = "";
   const note = blankNote();
   notes.unshift(note);
   noteId = note.id;
@@ -317,8 +383,84 @@ function createNote() {
   $("note-title").focus();
 }
 
-function deleteCurrentNote() {
+function duplicateNote() {
+  captureNoteFields();
+  noteQuery = "";
+  const search = $("note-search");
+  if (search) search.value = "";
+  const current = notes.find((note) => note.id === noteId);
+  if (!current) return;
+  const title = String(current.title || "").trim();
+  const copy = {
+    id: crypto.randomUUID(),
+    title: title ? `${title} copy` : "Copy",
+    body: current.body || "",
+    pin: false,
+    updated: Date.now(),
+  };
+  notes.unshift(copy);
+  noteId = copy.id;
+  writeNotes();
+  show(desk);
+  renderNotes();
+  $("note-title").focus();
+}
+
+function toggleNotePin() {
+  const current = notes.find((note) => note.id === noteId);
+  if (!current) return;
+  captureNoteFields();
+  current.pin = !current.pin;
+  writeNotes();
+  renderNotes();
+}
+
+function applyNoteMark(kind) {
+  const body = $("note-body");
+  if (!body) return;
+  const start = body.selectionStart || 0;
+  const end = body.selectionEnd || 0;
+  const selected = body.value.slice(start, end);
+  let insert = selected;
+  let from = start;
+  let to = start;
+  if (kind === "h") {
+    insert = selected ? `# ${selected}` : "# ";
+    from = start + 2;
+    to = from;
+  } else if (kind === "b") {
+    insert = `**${selected || "bold"}**`;
+    from = start + 2;
+    to = from + (selected ? selected.length : 4);
+  } else if (kind === "i") {
+    insert = `*${selected || "italic"}*`;
+    from = start + 1;
+    to = from + (selected ? selected.length : 6);
+  } else if (kind === "list") {
+    insert = (selected || "Item").split("\n").map((line) => (line.startsWith("- ") ? line : `- ${line}`)).join("\n");
+    from = start + insert.length;
+    to = from;
+  } else if (kind === "check") {
+    insert = (selected || "Task").split("\n").map((line) => (line.startsWith("- [") ? line : `- [ ] ${line}`)).join("\n");
+    from = start + insert.length;
+    to = from;
+  }
+  body.setRangeText(insert, start, end, "end");
+  body.selectionStart = from;
+  body.selectionEnd = to;
+  body.focus();
+  queueNoteSave();
+}
+
+async function deleteCurrentNote() {
   if (!noteId) return;
+  const values = await prompt({
+    title: "Delete this note?",
+    body: "This note is removed from this computer.",
+    confirmText: "Delete",
+    danger: true,
+  });
+  if (!values) return;
   notes = notes.filter((note) => note.id !== noteId);
   if (!notes.length) notes = [blankNote()];
   noteId = notes[0].id;
@@ -2310,6 +2452,20 @@ function wire() {
   window.hushDesktop?.onNotice?.((text) => toastMessage(text));
   window.hushDesktop?.onLibraryDownload?.((payload) => void importLibraryDownload(payload));
   $("note-new").addEventListener("click", createNote);
+  $("note-search")?.addEventListener("input", (event) => {
+    noteQuery = event.target.value || "";
+    renderNotes();
+  });
+  $("note-pin")?.addEventListener("click", toggleNotePin);
+  $("note-copy")?.addEventListener("click", duplicateNote);
+  $("note-delete")?.addEventListener("click", () => {
+    void deleteCurrentNote();
+  });
+  $("note-tools")?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-mark]");
+    if (!button) return;
+    applyNoteMark(button.dataset.mark);
+  });
   $("note-title").addEventListener("input", queueNoteSave);
   $("note-body").addEventListener("input", queueNoteSave);
   window.hushDesktop?.onMenu?.((command) => {

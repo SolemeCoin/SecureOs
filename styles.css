@@ -47,26 +47,28 @@ img, video { max-width: 100%; }
 .desk {
   height: 100vh;
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  background: var(--bg);
+  grid-template-columns: 320px minmax(0, 1fr);
+  background: #0e1216;
 }
 .note-rail {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  padding: 18px 12px;
+  padding: 18px 14px 14px;
   border-right: 1px solid var(--line);
-  background: #12161b;
+  background: #101418;
 }
+.note-rail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .note-brand {
   position: relative;
   display: inline-block;
   margin: 4px 8px 8px;
   font-family: var(--serif);
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--accent-2);
+  font-size: 28px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
 }
 .note-wait {
   position: absolute;
@@ -82,27 +84,76 @@ img, video { max-width: 100%; }
   from { width: 0; }
   to { width: 68px; }
 }
-#note-new { width: 100%; }
-.note-list { overflow: auto; display: flex; flex-direction: column; gap: 4px; min-height: 0; }
-.note-item {
-  width: 100%;
-  text-align: left;
-  border: 0;
-  border-radius: 10px;
+#note-new {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--line);
   background: transparent;
   color: var(--text);
-  padding: 8px 10px;
+  font-size: 22px;
+  line-height: 1;
+  padding: 0;
 }
+#note-new:hover { background: rgba(255, 255, 255, 0.06); }
+#note-search {
+  border-radius: 999px;
+  background: #1b2128;
+  padding: 9px 14px;
+}
+.note-list { overflow: auto; display: flex; flex-direction: column; gap: 4px; min-height: 0; flex: 1; }
+.note-item {
+  width: 100%;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text);
+  padding: 10px 12px;
+}
+.note-item:hover { background: rgba(255, 255, 255, 0.04); }
 .note-item.on { background: rgba(138, 164, 184, 0.16); }
-.note-item strong, .note-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note-item small { color: var(--muted); font-size: 12px; }
-.note-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 28px 40px 24px; }
+.note-item strong, .note-item small, .note-item .note-preview {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-item small, .note-item .note-preview { color: var(--muted); font-size: 12px; }
+.note-empty { margin: 18px 10px; color: var(--muted); font-size: 13px; }
+.note-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 22px 8vw 18px;
+  background:
+    radial-gradient(720px 220px at 12% 0%, rgba(138, 164, 184, 0.1), transparent 60%),
+    #12181d;
+}
+.note-tools { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 8px; }
+.note-tool-gap { flex: 1; }
+.note-tool {
+  width: auto;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.note-tool:hover, .note-tool.on { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+#note-delete { color: var(--danger); }
 #note-title {
   border: 0;
   background: transparent;
   font-family: var(--serif);
-  font-size: 34px;
-  padding: 0 0 8px;
+  font-size: 42px;
+  line-height: 1.1;
+  padding: 8px 0 4px;
 }
 #note-body {
   flex: 1;
@@ -110,7 +161,16 @@ img, video { max-width: 100%; }
   background: transparent;
   resize: none;
   padding: 8px 0 0;
-  line-height: 1.65;
+  line-height: 1.7;
+  font-size: 17px;
+}
+.note-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  padding-top: 8px;
 }
 
 .card-panel, .modal-card {
@@ -1438,6 +1498,10 @@ button:disabled { opacity: 0.6; cursor: wait; }
   .msg-rename input { font-size: 18px; }
   .msg-head, .msg-log { padding-left: 12px; padding-right: 12px; }
   .msg-compose { margin-left: 10px; margin-right: 10px; }
+  .desk { grid-template-columns: 1fr; grid-template-rows: minmax(200px, 40vh) minmax(0, 1fr); }
+  .note-rail { border-right: 0; border-bottom: 1px solid var(--line); }
+  .note-main { padding: 16px; }
+  #note-title { font-size: 30px; }
   .browser-stage { flex-direction: column; }
   .browser-panel { width: 100%; border-left: 0; border-top: 1px solid var(--line); }
 }
