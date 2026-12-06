@@ -1,10 +1,11 @@
 const { app, BrowserWindow, Menu, dialog, protocol, session, net, ipcMain, shell, clipboard, webContents } = require("electron");
-const { spawn, spawnSync } = require("child_process");
+const { spawnSync } = require("child_process");
 const https = require("https");
 const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
 const { createBrowserSeal } = require("./browser-seal");
+const { launchUpdater, portableScript, sourceScript, writeUpdater } = require("./update-apply");
 
 const APP_ROOT = path.resolve(__dirname, "..");
 app.setPath("userData", path.join(app.getPath("appData"), "hush"));
@@ -191,99 +192,15 @@ function downloadToFile(url, dest, limits) {
           });
         });
       });
+      req.setTimeout(120000, () => {
+        req.destroy();
+        fail(new Error("The update could not be downloaded."));
+      });
       req.on("error", () => fail(new Error("The update could not be downloaded.")));
     };
     request(url, 5);
   });
 }
-
-function runUpdater(scriptPath, pairs) {
-  const system = process.env.SystemRoot || "C:\\Windows";
-  const powershell = path.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const quote = (value) => `"${String(value).replace(/"/g, "")}"`;
-  const tail = pairs.map(([flag, value]) => `${flag} ${quote(value)}`).join(" ");
-  const command = `start "" /min ${quote(powershell)} -NoProfile -ExecutionPolicy Bypass -File ${quote(scriptPath)} ${tail}`;
-  const child = spawn(path.join(system, "System32", "cmd.exe"), ["/d", "/c", command], {
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  child.unref();
-}
-
-const APPLY_UPDATE = `
-param(
-  [Parameter(Mandatory = $true)][int]$WaitPid,
-  [Parameter(Mandatory = $true)][string]$Source,
-  [Parameter(Mandatory = $true)][string]$Dest
-)
-$ErrorActionPreference = "Stop"
-Write-Host "Installing the Notes update."
-$deadline = (Get-Date).AddMinutes(3)
-while ((Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
-  Start-Sleep -Milliseconds 500
-}
-if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) {
-  Write-Host "Notes is still open, so the update was not applied."
-  exit 1
-}
-& robocopy $Source $Dest /E /R:2 /W:1 /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
-if ($LASTEXITCODE -ge 8) {
-  Write-Host "Could not copy the update."
-  exit 1
-}
-$env:PATH = "$env:ProgramFiles\\nodejs;$env:PATH"
-Set-Location -LiteralPath $Dest
-$npm = Join-Path $env:ProgramFiles "nodejs\\npm.cmd"
-if (-not (Test-Path -LiteralPath $npm)) { $npm = "npm" }
-& $npm install --include=dev
-if ($LASTEXITCODE -ne 0) {
-  Write-Host "Could not finish installing the update."
-}
-Start-Process -FilePath (Join-Path $Dest "start.bat") -WorkingDirectory $Dest
-`;
-
-const APPLY_PORTABLE = `
-param(
-  [Parameter(Mandatory = $true)][int]$WaitPid,
-  [Parameter(Mandatory = $true)][int]$ParentPid,
-  [Parameter(Mandatory = $true)][string]$Source,
-  [Parameter(Mandatory = $true)][string]$Dest
-)
-$ErrorActionPreference = "Stop"
-function Wait-Gone([int]$ProcessId) {
-  if ($ProcessId -le 0) { return }
-  $deadline = (Get-Date).AddMinutes(3)
-  while ((Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 400
-  }
-}
-Wait-Gone $WaitPid
-$destDir = Split-Path -Parent $Dest
-$staged = Join-Path $destDir ".notes-update.exe"
-$leaf = Split-Path -Leaf $Dest
-$backup = Join-Path $destDir ($leaf + ".old")
-Copy-Item -LiteralPath $Source -Destination $staged -Force
-$replaced = $false
-foreach ($try in 1..180) {
-  try {
-    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction Stop }
-    if (Test-Path -LiteralPath $Dest) { Rename-Item -LiteralPath $Dest -NewName ($leaf + ".old") -ErrorAction Stop }
-    Move-Item -LiteralPath $staged -Destination $Dest -Force -ErrorAction Stop
-    $replaced = $true
-    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
-    break
-  } catch {
-    if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $Dest)) {
-      Rename-Item -LiteralPath $backup -NewName $leaf -ErrorAction SilentlyContinue
-    }
-    Start-Sleep -Seconds 1
-  }
-}
-if (-not $replaced) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
-if (Test-Path -LiteralPath $Dest) { Start-Process -FilePath $Dest -WorkingDirectory $destDir }
-if (-not $replaced) { exit 1 }
-`;
 
 async function installRelease(tag) {
   const root = path.join(app.getPath("temp"), "notes-update");
@@ -305,14 +222,14 @@ async function installRelease(tag) {
   const source = path.join(unpacked, folders[0].name);
   const manifest = JSON.parse(fs.readFileSync(path.join(source, "package.json"), "utf8"));
   if (manifest.version !== tag.replace(/^v/, "")) throw new Error("The update did not match the release.");
-  const scriptPath = path.join(root, "apply.ps1");
-  fs.writeFileSync(scriptPath, APPLY_UPDATE.trimStart(), "utf8");
-  runUpdater(scriptPath, [
-    ["-WaitPid", String(process.pid)],
-    ["-Source", source],
-    ["-Dest", APP_ROOT],
-  ]);
-  notify("Notes will close and reopen with the update.");
+  const scriptPath = path.join(app.getPath("temp"), "notes-update.ps1");
+  writeUpdater(scriptPath, sourceScript({
+    waitPid: process.pid,
+    source,
+    dest: APP_ROOT,
+  }));
+  launchUpdater(scriptPath);
+  notify("Notes will close. An update window copies the new files and reopens the app.");
   app.quit();
 }
 
@@ -349,15 +266,15 @@ async function installPortableRelease(release) {
     max: 400 * 1024 * 1024,
     magic: Buffer.from("MZ"),
   });
-  const scriptPath = path.join(root, "apply-exe.ps1");
-  fs.writeFileSync(scriptPath, APPLY_PORTABLE.trimStart(), "utf8");
-  runUpdater(scriptPath, [
-    ["-WaitPid", String(process.pid)],
-    ["-ParentPid", "0"],
-    ["-Source", downloadPath],
-    ["-Dest", dest],
-  ]);
-  notify("Notes will close and reopen with the update.");
+  const scriptPath = path.join(app.getPath("temp"), "notes-update.ps1");
+  writeUpdater(scriptPath, portableScript({
+    waitPid: process.pid,
+    parentPid: process.ppid,
+    source: downloadPath,
+    dest,
+  }));
+  launchUpdater(scriptPath);
+  notify("Notes will close. An update window replaces this app file and reopens it.");
   app.quit();
 }
 
@@ -393,7 +310,7 @@ function checkForUpdates(manual) {
         title: "Notes",
         message: "A new version of Notes is available.",
         detail: app.isPackaged
-          ? `Version ${tag.replace(/^v/i, "")} replaces this app file. Your saved files stay on this computer.`
+          ? `Version ${tag.replace(/^v/i, "")} replaces this app file after Notes closes. An update window finishes that step. Your saved files stay on this computer.`
           : `Version ${tag.replace(/^v/i, "")} can be installed now. This copy is ${app.getVersion()}. Your saved files stay on this computer.`,
         buttons: ["Install update", "Later"],
         defaultId: 0,
