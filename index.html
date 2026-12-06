@@ -69,12 +69,13 @@
         <button id="setup-submit" class="primary" type="submit">Create notebook</button>
       </form>
       <button id="setup-import" class="text-button" type="button">Import a backup</button>
+      <button id="setup-back" class="text-button" type="button" hidden>Back</button>
     </section>
   </div>
 
   <div id="unlock" class="screen" hidden>
     <section class="card-panel">
-      <p class="kicker" id="unlock-kicker">Account</p>
+      <p class="kicker" id="unlock-kicker">Notes</p>
       <h1 id="unlock-title">Sign in</h1>
       <p id="unlock-copy">Enter the password for this notebook.</p>
       <form id="unlock-form" autocomplete="on">
@@ -87,6 +88,7 @@
         <p id="unlock-error" class="form-error" role="alert"></p>
         <button id="unlock-submit" class="primary" type="submit">Sign in</button>
       </form>
+      <button id="unlock-new" class="text-button" type="button">New</button>
     </section>
   </div>
 
@@ -383,7 +385,7 @@
           <button id="export-backup" class="ghost" type="button">Export backup</button>
           <button id="import-backup" class="ghost" type="button">Import backup</button>
         </div>
-        <button id="destroy-library" class="danger settings-erase" type="button">Erase everything</button>
+        <button id="destroy-library" class="danger settings-erase" type="button">Erase this notebook</button>
       </section>
       <details class="settings-about">
         <summary>What the encryption covers</summary>

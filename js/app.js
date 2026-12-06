@@ -17,17 +17,20 @@ import {
 } from "./crypto.js";
 import {
   askPersistentStorage,
+  clashIds,
   commitVault,
   deleteGeneration,
   deleteItemFiles,
   deleteItemRecord,
   garbageCollect,
-  getVaultMeta,
   listItems,
+  listVaultMetas,
   putItem,
   readChunk,
   setVaultMeta,
   storageStatus,
+  useAccount,
+  wipeAccount,
   wipeAll,
   writeChunk,
 } from "./db.js";
@@ -68,6 +71,7 @@ const state = {
   critical: false,
   mediaKey: null,
   meta: null,
+  hasNotebook: false,
   items: new Map(),
   filter: "all",
   album: "",
@@ -142,10 +146,11 @@ function openSignIn() {
     show(library);
     return;
   }
-  const panel = state.meta ? unlock : setup;
+  const panel = state.hasNotebook ? unlock : setup;
+  if (panel === setup) $("setup-back").hidden = true;
   panel.classList.add("overlay");
   panel.hidden = false;
-  const field = state.meta ? $("unlock-password") : $("setup-password");
+  const field = state.hasNotebook ? $("unlock-password") : $("setup-password");
   field.focus();
 }
 
@@ -266,9 +271,9 @@ function ensureBrowser() {
   wireBrowser(toastMessage, addBrowserPhoto, () => Boolean(state.ready && state.mediaKey));
 }
 
-async function openBrowserWithKey(raw) {
+async function openBrowserWithKey(raw, accountId) {
   if (!window.hushDesktop?.beginPrivateSession) return;
-  await window.hushDesktop.setBrowserKey(raw);
+  await window.hushDesktop.setBrowserKey(raw, accountId && accountId !== "vault" ? accountId : "");
   const opened = await window.hushDesktop.beginPrivateSession();
   if (opened?.already) {
     await window.hushDesktop.sealBrowser(sealedPayload(), { relaunch: false, keepPlain: true });
@@ -856,7 +861,32 @@ function bumpIdle() {
   if (state.mediaKey) armIdle();
 }
 
+function newNotebookId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let text = "";
+  for (const byte of bytes) text += byte.toString(16).padStart(2, "0");
+  return text;
+}
+
+async function passwordOpensExisting(password) {
+  const metas = await listVaultMetas();
+  for (const meta of metas) {
+    if (!meta.salt) continue;
+    const raw = await deriveRawKey(password, meta.salt, meta.iterations);
+    const key = await importAesKey(raw);
+    const ok = await keyUnlocks(key, meta);
+    raw.fill(0);
+    if (ok) return true;
+  }
+  return false;
+}
+
 async function createVault(password) {
+  if (await passwordOpensExisting(password)) {
+    throw new Error("Choose a different password.");
+  }
+  const existing = await listVaultMetas();
+  const slot = existing.length ? newNotebookId() : "vault";
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const raw = await deriveRawKey(password, salt, ITERATIONS);
   const key = await importAesKey(raw);
@@ -868,16 +898,19 @@ async function createVault(password) {
     verifierIv: sealed.iv,
     verifierCt: sealed.ct,
     created: Date.now(),
+    id: slot,
   };
-  await wipeAll();
+  if (!existing.length) await wipeAll();
+  useAccount(slot);
   await setVaultMeta(meta);
   await askPersistentStorage();
   state.meta = meta;
+  state.hasNotebook = true;
   state.mediaKey = key;
   state.ready = true;
   state.items = new Map();
   try {
-    await openBrowserWithKey(raw);
+    await openBrowserWithKey(raw, slot);
   } catch {
     browserWarning = "Saved browser data could not be opened. Files are still available.";
   } finally {
@@ -894,17 +927,32 @@ async function createVault(password) {
 
 async function unlockVault(password) {
   setBusy("Signing in", "", null);
-  const raw = await deriveRawKey(password, state.meta.salt, state.meta.iterations);
-  const key = await importAesKey(raw);
-  const ok = await keyUnlocks(key, state.meta);
-  if (!ok) {
-    raw.fill(0);
+  const metas = await listVaultMetas();
+  let matched = null;
+  let raw = null;
+  let key = null;
+  for (const meta of metas) {
+    if (!meta.salt) continue;
+    const attempt = await deriveRawKey(password, meta.salt, meta.iterations);
+    const attemptKey = await importAesKey(attempt);
+    if (await keyUnlocks(attemptKey, meta)) {
+      matched = meta;
+      raw = attempt;
+      key = attemptKey;
+      break;
+    }
+    attempt.fill(0);
+  }
+  if (!matched) {
     clearBusy();
     return "bad";
   }
+  useAccount(matched.id);
+  state.meta = matched;
+  state.hasNotebook = true;
   state.mediaKey = key;
   try {
-    await openBrowserWithKey(raw);
+    await openBrowserWithKey(raw, matched.id);
   } catch {
     browserWarning = "Saved browser data could not be opened. Files are still available.";
   } finally {
@@ -1873,6 +1921,7 @@ async function changePassword() {
         verifierIv: sealedVerifier.iv,
         verifierCt: sealedVerifier.ct,
         created: state.meta.created || Date.now(),
+        id: state.meta.id || "vault",
       };
       let browserResealed = false;
       if (window.hushDesktop?.sealBrowser) {
@@ -1991,7 +2040,7 @@ async function importBackup(replace) {
   if (replace) {
     const values = await prompt({
       title: "Replace these files?",
-      body: "Importing deletes the files in this app and replaces them with the backup. Files are not merged.",
+      body: "Importing replaces the files opened with this password. Files are not merged.",
       confirmText: "Replace",
       danger: true,
       fields: [{ key: "word", label: "Type REPLACE", required: true, autocomplete: "off" }],
@@ -2027,17 +2076,32 @@ async function importBackup(replace) {
         await window.hushDesktop.closePopups?.();
         await window.hushDesktop.sealBrowser(sealedPayload(), { relaunch: false });
       }
-      await wipeAll();
+      const existing = await listVaultMetas();
+      let slot = state.meta?.id || "vault";
+      if (state.mediaKey) {
+        useAccount(slot);
+        await wipeAccount();
+      } else if (!existing.length) {
+        slot = "vault";
+        await wipeAll();
+        useAccount(slot);
+      } else {
+        slot = newNotebookId();
+        useAccount(slot);
+      }
       state.mediaKey = null;
       for (const entry of state.items.values()) revokeEntry(entry);
       state.items.clear();
       closeViewer();
       setBusy("Importing backup", "Files stay encrypted.", 0);
+      const rename = await clashIds(parsed.header.items.map((item) => item.id));
       const loaded = await importBackupBody(file, parsed, (ratio) => {
         setBusy("Importing backup", "Files stay encrypted.", ratio);
-      });
+      }, rename);
+      loaded.meta.id = slot;
       await commitVault(loaded.meta, loaded.records);
       state.meta = loaded.meta;
+      state.hasNotebook = true;
       clearBusy();
       if (window.hushDesktop?.relaunchApp) {
         await window.hushDesktop.relaunchApp();
@@ -2048,8 +2112,11 @@ async function importBackup(replace) {
     } catch (error) {
       clearBusy();
       toastMessage(error.message || "Import failed.");
-      state.meta = await getVaultMeta().catch(() => null);
+      const metas = await listVaultMetas().catch(() => []);
+      state.hasNotebook = metas.some((meta) => meta && meta.salt);
+      state.meta = null;
       state.mediaKey = null;
+      useAccount("vault");
       openNotes();
     } finally {
       state.critical = false;
@@ -2059,8 +2126,8 @@ async function importBackup(replace) {
 
 async function destroyLibrary() {
   const values = await prompt({
-    title: "Erase everything?",
-      body: "This permanently deletes the encrypted files and saved browser data in this app. A backup file on disk is not deleted.",
+    title: "Erase this notebook?",
+    body: "This permanently deletes the encrypted files and saved browser data opened with this password. A backup file on disk is not deleted.",
     confirmText: "Erase",
     danger: true,
     fields: [
@@ -2084,13 +2151,17 @@ async function destroyLibrary() {
     state.ready = false;
     try {
       setBusy("Erasing", "", null);
-      await wipeAll();
+      useAccount(state.meta?.id || "vault");
+      await wipeAccount();
       if (window.hushDesktop?.wipeBrowser) {
         await window.hushDesktop.wipeBrowser();
         return;
       }
+      const metas = await listVaultMetas();
+      state.hasNotebook = metas.some((meta) => meta && meta.salt);
       state.meta = null;
       state.mediaKey = null;
+      useAccount("vault");
       state.session += 1;
       for (const entry of state.items.values()) revokeEntry(entry);
       state.items.clear();
@@ -2171,6 +2242,25 @@ function wire() {
   });
 
   $("setup-import").addEventListener("click", () => importBackup(false));
+  $("setup-back").addEventListener("click", () => {
+    $("setup-form").reset();
+    $("setup-error").textContent = "";
+    setup.hidden = true;
+    setup.classList.remove("overlay");
+    openSignIn();
+  });
+  $("unlock-new").addEventListener("click", () => {
+    $("unlock-password").value = "";
+    $("unlock-error").textContent = "";
+    unlock.hidden = true;
+    unlock.classList.remove("overlay");
+    $("setup-form").reset();
+    $("setup-error").textContent = "";
+    $("setup-back").hidden = false;
+    setup.classList.add("overlay");
+    setup.hidden = false;
+    $("setup-password").focus();
+  });
 
   $("unlock-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -2518,14 +2608,17 @@ async function boot() {
   if (location.protocol !== "hush:" && location.hostname !== "127.0.0.1") {
     $("origin-note").hidden = false;
   }
+  let metas = [];
   try {
-    state.meta = await getVaultMeta();
+    metas = await listVaultMetas();
   } catch (error) {
     showBootError(error.message || "Local storage is blocked. Avoid private windows; they drop these files when closed.");
     return;
   }
+  state.meta = null;
+  state.hasNotebook = metas.some((meta) => meta && meta.salt);
   openNotes();
-  if (state.meta && !state.meta.salt) {
+  if (metas.length && !state.hasNotebook) {
     $("unlock-error").textContent = "These files are damaged.";
   }
 }

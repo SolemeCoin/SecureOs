@@ -3,6 +3,31 @@ const DB_VERSION = 1;
 
 let dbPromise = null;
 let rootPromise = null;
+let activeSlot = "vault";
+
+export function useAccount(slot) {
+  if (slot == null || slot === "" || slot === "vault") {
+    activeSlot = "vault";
+    return;
+  }
+  if (typeof slot !== "string" || !/^[a-f0-9]{32}$/.test(slot)) {
+    throw new Error("Could not open local storage.");
+  }
+  activeSlot = slot;
+}
+
+function owns(row) {
+  const slot = row && row.slot;
+  if (activeSlot === "vault") return !slot;
+  return slot === activeSlot;
+}
+
+function stamp(item) {
+  const row = { ...item };
+  if (activeSlot === "vault") delete row.slot;
+  else row.slot = activeSlot;
+  return row;
+}
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -80,7 +105,10 @@ async function itemsDir(create) {
   const root = await hushRoot(create);
   if (!root) return null;
   try {
-    return await root.getDirectoryHandle("items", { create });
+    if (activeSlot === "vault") return await root.getDirectoryHandle("items", { create });
+    const slots = await root.getDirectoryHandle("slots", { create });
+    const account = await slots.getDirectoryHandle(activeSlot, { create });
+    return await account.getDirectoryHandle("items", { create });
   } catch (error) {
     if (!create) return null;
     throw error;
@@ -111,22 +139,67 @@ export async function getVaultMeta() {
   return requestToPromise(tx.objectStore("meta").get("vault"));
 }
 
-export function setVaultMeta(meta) {
-  return writeTx(["meta"], (stores) => {
-    stores.meta.put(meta, "vault");
+export async function listVaultMetas() {
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("meta", "readonly");
+    const out = [];
+    const request = tx.objectStore("meta").openCursor();
+    request.onerror = () => reject(request.error || new Error("Storage request failed."));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve(out);
+        return;
+      }
+      const key = cursor.key;
+      const meta = cursor.value;
+      const usable = key === "vault" || (typeof key === "string" && /^[a-f0-9]{32}$/.test(key));
+      if (usable && meta && typeof meta === "object") out.push({ ...meta, id: key });
+      cursor.continue();
+    };
   });
+}
+
+export function setVaultMeta(meta) {
+  const stored = { ...meta };
+  delete stored.id;
+  return writeTx(["meta"], (stores) => {
+    stores.meta.put(stored, activeSlot);
+  });
+}
+
+async function getItem(id) {
+  const db = await database();
+  const tx = db.transaction("items", "readonly");
+  return requestToPromise(tx.objectStore("items").get(id));
 }
 
 export async function listItems() {
   const db = await database();
   const tx = db.transaction("items", "readonly");
   const rows = await requestToPromise(tx.objectStore("items").getAll());
-  return rows || [];
+  return (rows || []).filter(owns);
 }
 
-export function putItem(item) {
+export async function clashIds(ids) {
+  const db = await database();
+  const tx = db.transaction("items", "readonly");
+  const rows = (await requestToPromise(tx.objectStore("items").getAll())) || [];
+  const taken = new Set(rows.filter((row) => !owns(row)).map((row) => row.id));
+  const rename = new Map();
+  for (const id of ids) {
+    if (taken.has(id)) rename.set(id, crypto.randomUUID());
+  }
+  return rename;
+}
+
+export async function putItem(item) {
+  const row = stamp(item);
+  const current = await getItem(row.id);
+  if (current && !owns(current)) throw new Error("Could not store that file.");
   return writeTx(["items"], (stores) => {
-    stores.items.put(item);
+    stores.items.put(row);
   });
 }
 
@@ -136,11 +209,39 @@ export function deleteItemRecord(id) {
   });
 }
 
-export function commitVault(meta, items) {
+export async function commitVault(meta, items) {
+  const stored = { ...meta };
+  delete stored.id;
+  const rows = items.map(stamp);
+  for (const row of rows) {
+    const current = await getItem(row.id);
+    if (current && !owns(current)) throw new Error("Could not store that file.");
+  }
   return writeTx(["meta", "items"], (stores) => {
-    stores.meta.put(meta, "vault");
-    for (const item of items) stores.items.put(item);
+    stores.meta.put(stored, activeSlot);
+    for (const row of rows) stores.items.put(row);
   });
+}
+
+export async function wipeAccount() {
+  const slot = activeSlot;
+  const rows = await listItems();
+  await writeTx(["meta", "items"], (stores) => {
+    stores.meta.delete(slot);
+    for (const row of rows) stores.items.delete(row.id);
+  });
+  const root = await hushRoot(false);
+  if (!root) return;
+  try {
+    if (slot === "vault") {
+      await root.removeEntry("items", { recursive: true });
+      return;
+    }
+    const slots = await root.getDirectoryHandle("slots");
+    await slots.removeEntry(slot, { recursive: true });
+  } catch {
+    /* already gone */
+  }
 }
 
 export async function writeChunk(id, gen, index, bytes) {

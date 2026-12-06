@@ -1,6 +1,6 @@
 # SecureOs
 
-SecureOs is a Windows desktop app that opens as a notes editor. Notes stay on this computer. Encrypted files, messages, and a browser stay behind a password.
+SecureOs is a Windows desktop app that opens as a notes editor. Notes stay on this computer. Encrypted files, messages, and a browser stay behind a password. A different password opens a separate notebook. Notes does not list notebooks.
 
 The window title stays **Notes**. After signing in, **View → Notes**, **View → Files**, **View → Messages**, and **View → Browser** switch screens. **File → Lock** returns to the notes page. **Ctrl+Shift+L** locks and hides the window.
 

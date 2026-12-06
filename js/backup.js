@@ -159,20 +159,22 @@ export function headerItemToRecord(item) {
   };
 }
 
-export async function importBackupBody(file, parsed, onProgress) {
+export async function importBackupBody(file, parsed, onProgress, renameIds) {
+  const rename = renameIds instanceof Map ? renameIds : new Map();
   const records = [];
   let offset = parsed.bodyStart;
   let done = 0;
   const total = parsed.header.items.reduce((sum, item) => sum + item.chunkCount, 0) || 1;
   for (const item of parsed.header.items) {
+    const id = rename.get(item.id) || item.id;
     for (let index = 0; index < item.chunkCount; index += 1) {
       const len = item.chunkLens[index];
-      await writeChunk(item.id, 1, index, file.slice(offset, offset + len));
+      await writeChunk(id, 1, index, file.slice(offset, offset + len));
       offset += len;
       done += 1;
       onProgress(done / total);
     }
-    records.push(headerItemToRecord(item));
+    records.push({ ...headerItemToRecord(item), id });
   }
   return {
     meta: {

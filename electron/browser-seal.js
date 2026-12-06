@@ -18,10 +18,22 @@ const SKIP_DIRS = new Set([
 function createBrowserSeal(app) {
   let key = null;
   let sessionLive = false;
+  let slot = "";
+
+  function useSlot(id) {
+    if (id == null || id === "" || id === "vault") {
+      slot = "";
+      return;
+    }
+    if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id)) throw new Error("Missing key");
+    slot = id;
+  }
 
   function locations() {
     const userData = app.getPath("userData");
-    const sealed = path.join(userData, "sealed-browser");
+    const sealed = slot
+      ? path.join(userData, "vaults", slot)
+      : path.join(userData, "sealed-browser");
     return {
       sealed,
       files: path.join(sealed, "files"),
@@ -370,6 +382,7 @@ function createBrowserSeal(app) {
   async function begin() {
     if (!key) throw new Error("Not signed in.");
     if (sessionLive) return { already: true, state: "", cookies: [], hadSeal: true };
+    prepareStorage();
     const dirs = locations();
     const hadSeal = fs.existsSync(dirs.manifest);
     let state = "";
@@ -387,6 +400,7 @@ function createBrowserSeal(app) {
   }
 
   return {
+    useSlot,
     setKey,
     clearKey,
     hasKey,

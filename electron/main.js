@@ -593,8 +593,9 @@ function requestSealedState() {
   });
 }
 
-ipcMain.handle("set-browser-key", (event, rawKey) => {
+ipcMain.handle("set-browser-key", (event, rawKey, accountId) => {
   if (!fromApp(event)) return false;
+  if (typeof accountId === "string") browserSeal.useSlot(accountId);
   browserSeal.setKey(rawKey);
   return true;
 });

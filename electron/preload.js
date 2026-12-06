@@ -78,7 +78,8 @@ contextBridge.exposeInMainWorld("hushDesktop", {
   setContentBlocker(enabled) {
     return ipcRenderer.invoke("set-content-blocker", enabled !== false);
   },
-  setBrowserKey(rawKey) {
+  setBrowserKey(rawKey, accountId) {
+    if (typeof accountId === "string") return ipcRenderer.invoke("set-browser-key", rawKey, accountId);
     return ipcRenderer.invoke("set-browser-key", rawKey);
   },
   beginPrivateSession() {
