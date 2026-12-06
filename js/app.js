@@ -2772,25 +2772,32 @@ function wire() {
     if (document.hidden && settings.lockOnHide) void lockVault(true, true);
   });
 
-  let dragDepth = 0;
-  window.addEventListener("dragenter", (event) => {
-    if (!state.mediaKey) return;
+  const dragCarriesFiles = (event) => {
+    const types = event.dataTransfer && event.dataTransfer.types;
+    if (!types) return false;
+    for (const type of types) {
+      if (String(type).toLowerCase() === "files") return true;
+    }
+    return false;
+  };
+  const clearDragOverlay = () => document.body.classList.remove("is-dragging");
+  const showFileDrop = (event) => {
+    if (!state.mediaKey || !dragCarriesFiles(event)) return;
     event.preventDefault();
-    dragDepth += 1;
     document.body.classList.add("is-dragging");
+  };
+  window.addEventListener("dragenter", showFileDrop);
+  window.addEventListener("dragover", showFileDrop);
+  window.addEventListener("dragleave", (event) => {
+    const next = event.relatedTarget;
+    if (next && document.documentElement.contains(next)) return;
+    clearDragOverlay();
   });
-  window.addEventListener("dragover", (event) => {
-    if (!state.mediaKey) return;
-    event.preventDefault();
-  });
-  window.addEventListener("dragleave", () => {
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (!dragDepth) document.body.classList.remove("is-dragging");
-  });
+  window.addEventListener("dragend", clearDragOverlay);
+  window.addEventListener("blur", clearDragOverlay);
   window.addEventListener("drop", (event) => {
     event.preventDefault();
-    dragDepth = 0;
-    document.body.classList.remove("is-dragging");
+    clearDragOverlay();
     const browserOpen = $("browser-view") && !$("browser-view").hidden;
     if (!state.mediaKey || !event.dataTransfer || browserOpen) return;
     void collectDropped(event.dataTransfer).then((files) => {

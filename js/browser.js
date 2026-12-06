@@ -217,6 +217,7 @@ async function openPhotoPicker() {
     box.value = photo.src;
     const img = document.createElement("img");
     img.alt = photo.alt || "";
+    img.draggable = false;
     img.src = photo.src;
     box.addEventListener("change", () => {
       tile.classList.toggle("on", box.checked);
