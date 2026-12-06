@@ -137,6 +137,7 @@ function closeSignIn() {
 }
 
 function openSignIn() {
+  if (state.critical) return;
   if (state.mediaKey) {
     show(library);
     return;
@@ -388,7 +389,23 @@ function concealPrivateScreens() {
   $("boot").hidden = true;
   $("fatal").hidden = true;
   paintLockChrome();
-  syncMenu();
+  window.hushDesktop?.setMenuMode?.("signed-out");
+}
+
+function showNoteWait() {
+  const bar = $("note-wait");
+  if (!bar) return;
+  bar.hidden = false;
+  bar.classList.remove("is-on");
+  void bar.offsetWidth;
+  bar.classList.add("is-on");
+}
+
+function hideNoteWait() {
+  const bar = $("note-wait");
+  if (!bar) return;
+  bar.classList.remove("is-on");
+  bar.hidden = true;
 }
 
 function enqueue(task) {
@@ -656,8 +673,12 @@ async function lockVault(silent, hidden) {
   state.critical = true;
   clearTimeout(state.idleTimer);
   concealPrivateScreens();
-  setBusy("Locking", "Encrypting browser data", null);
-  busy.classList.add("is-solid");
+  if (!notes.length) {
+    notes = [blankWelcome()];
+    noteId = notes[0].id;
+  }
+  renderNotes();
+  if (hidden !== true) showNoteWait();
   try {
     await window.hushDesktop?.closePopups?.();
     const sealed = await window.hushDesktop?.sealBrowser?.(sealedPayload(), { hidden: hidden === true });
@@ -665,6 +686,7 @@ async function lockVault(silent, hidden) {
   } catch {
     state.critical = false;
     document.body.classList.remove("is-locking");
+    hideNoteWait();
     clearBusy();
     if (!silent) toastMessage("Could not encrypt browser data. Still signed in.");
     show(library);

@@ -60,11 +60,27 @@ img, video { max-width: 100%; }
   background: #12161b;
 }
 .note-brand {
+  position: relative;
+  display: inline-block;
   margin: 4px 8px 8px;
   font-family: var(--serif);
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--accent-2);
+}
+.note-wait {
+  position: absolute;
+  left: 0;
+  bottom: -7px;
+  height: 2px;
+  width: 0;
+  border-radius: 1px;
+  background: rgba(213, 222, 230, 0.45);
+}
+.note-wait.is-on { animation: note-wait 22s cubic-bezier(0.15, 0.7, 0.2, 1) forwards; }
+@keyframes note-wait {
+  from { width: 0; }
+  to { width: 68px; }
 }
 #note-new { width: 100%; }
 .note-list { overflow: auto; display: flex; flex-direction: column; gap: 4px; min-height: 0; }
@@ -1429,4 +1445,5 @@ button:disabled { opacity: 0.6; cursor: wait; }
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation: none; }
   .settings-switch i::after { transition: none; }
+  .note-wait.is-on { animation: none; width: 68px; }
 }
