@@ -462,8 +462,11 @@ function configureGuestBrowser() {
       || ((details.resourceType === "image" || details.resourceType === "media") ? topOrigin(details) : "");
     if (target && from && target !== from) headers[refererKey || "Referer"] = `${from}/`;
     if (thirdPartyRequest(details)) {
+      const keepMediaValidators = details.resourceType === "media";
       for (const key of Object.keys(headers)) {
-        if (key.toLowerCase() === "cookie") delete headers[key];
+        const name = key.toLowerCase();
+        if (name === "cookie") delete headers[key];
+        if (!keepMediaValidators && (name === "if-none-match" || name === "if-modified-since")) delete headers[key];
       }
     }
     callback({ requestHeaders: headers });
@@ -471,8 +474,11 @@ function configureGuestBrowser() {
   guest.webRequest.onHeadersReceived(pageFilter, (details, callback) => {
     const headers = { ...(details.responseHeaders || {}) };
     if (thirdPartyRequest(details)) {
+      const keepMediaValidators = details.resourceType === "media";
       for (const key of Object.keys(headers)) {
-        if (key.toLowerCase() === "set-cookie") delete headers[key];
+        const name = key.toLowerCase();
+        if (name === "set-cookie") delete headers[key];
+        if (!keepMediaValidators && name === "etag") delete headers[key];
       }
     }
     callback({ responseHeaders: headers });
