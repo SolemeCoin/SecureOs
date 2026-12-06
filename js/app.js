@@ -38,6 +38,15 @@ import {
 } from "./db.js";
 import { importBackupBody, readBackupHeader, writeBackupFile } from "./backup.js";
 import {
+  applyNoteMark,
+  noteBodyStored,
+  noteMarkState,
+  notePlain,
+  sanitizeNoteHtml,
+  setNoteBody,
+  syncNotePlaceholder,
+} from "./note-format.js";
+import {
   clearLegacyBrowserStorage,
   closeBrowser,
   exportBrowserState,
@@ -198,9 +207,10 @@ function captureNoteFields() {
   const title = $("note-title");
   const body = $("note-body");
   if (!current || !title || !body) return;
-  if (current.title === title.value && current.body === body.value) return;
+  const stored = noteBodyStored(body);
+  if (current.title === title.value && current.body === stored) return;
   current.title = title.value;
-  current.body = body.value;
+  current.body = stored;
   current.updated = Date.now();
 }
 
@@ -295,13 +305,13 @@ async function openBrowserWithKey(raw, accountId) {
 function noteLabel(note) {
   const title = String(note.title || "").trim();
   if (title) return title;
-  const line = String(note.body || "").trim().split("\n")[0];
+  const line = notePlain(note.body).trim().split("\n")[0];
   return line ? line.slice(0, 48) : "New note";
 }
 
 function notePreview(note) {
   const title = String(note.title || "").trim();
-  const line = String(note.body || "")
+  const line = notePlain(note.body)
     .split("\n")
     .map((part) => part.trim())
     .find((part) => part && part !== title);
@@ -346,7 +356,7 @@ function orderedNotes() {
   const query = noteQuery.trim().toLowerCase();
   return [...notes]
     .filter((note) => !noteFolder || note.folder === noteFolder)
-    .filter((note) => !query || `${note.title || ""}\n${note.body || ""}`.toLowerCase().includes(query))
+    .filter((note) => !query || `${note.title || ""}\n${notePlain(note.body)}`.toLowerCase().includes(query))
     .sort((a, b) => {
       const pin = Number(Boolean(b.pin)) - Number(Boolean(a.pin));
       if (pin) return pin;
@@ -433,7 +443,7 @@ function renderNotes() {
   const title = $("note-title");
   const body = $("note-body");
   if (title && document.activeElement !== title) title.value = current ? current.title : "";
-  if (body && document.activeElement !== body) body.value = current ? current.body : "";
+  if (body && document.activeElement !== body) setNoteBody(body, current ? current.body : "");
   const pin = $("note-pin");
   if (pin) {
     pin.classList.toggle("on", Boolean(current?.pin));
@@ -441,7 +451,7 @@ function renderNotes() {
     pin.setAttribute("aria-label", current?.pin ? "Unpin" : "Pin");
   }
   const count = $("note-count");
-  if (count) count.textContent = noteStats(body ? body.value : current?.body || "");
+  if (count) count.textContent = noteStats(body ? body.innerText : notePlain(current?.body || ""));
   const folderPick = $("note-folder");
   if (folderPick && document.activeElement !== folderPick) {
     folderPick.replaceChildren();
@@ -565,41 +575,11 @@ function toggleNotePin() {
   renderNotes();
 }
 
-function applyNoteMark(kind) {
-  const body = $("note-body");
-  if (!body) return;
-  const start = body.selectionStart || 0;
-  const end = body.selectionEnd || 0;
-  const selected = body.value.slice(start, end);
-  let insert = selected;
-  let from = start;
-  let to = start;
-  if (kind === "h") {
-    insert = selected ? `# ${selected}` : "# ";
-    from = start + 2;
-    to = from;
-  } else if (kind === "b") {
-    insert = `**${selected || "bold"}**`;
-    from = start + 2;
-    to = from + (selected ? selected.length : 4);
-  } else if (kind === "i") {
-    insert = `*${selected || "italic"}*`;
-    from = start + 1;
-    to = from + (selected ? selected.length : 6);
-  } else if (kind === "list") {
-    insert = (selected || "Item").split("\n").map((line) => (line.startsWith("- ") ? line : `- ${line}`)).join("\n");
-    from = start + insert.length;
-    to = from;
-  } else if (kind === "check") {
-    insert = (selected || "Task").split("\n").map((line) => (line.startsWith("- [") ? line : `- [ ] ${line}`)).join("\n");
-    from = start + insert.length;
-    to = from;
+function paintNoteMarks() {
+  const state = noteMarkState();
+  for (const button of document.querySelectorAll("#note-tools [data-mark]")) {
+    button.classList.toggle("on", Boolean(state[button.dataset.mark]));
   }
-  body.setRangeText(insert, start, end, "end");
-  body.selectionStart = from;
-  body.selectionEnd = to;
-  body.focus();
-  queueNoteSave();
 }
 
 async function deleteCurrentNote() {
@@ -2834,13 +2814,44 @@ function wire() {
   $("note-delete")?.addEventListener("click", () => {
     void deleteCurrentNote();
   });
+  $("note-tools")?.addEventListener("mousedown", (event) => {
+    if (!event.target.closest("[data-mark]")) return;
+    const body = $("note-body");
+    const sel = document.getSelection();
+    if (body && (document.activeElement === body || (sel?.anchorNode && body.contains(sel.anchorNode)))) {
+      event.preventDefault();
+    }
+  });
   $("note-tools")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-mark]");
     if (!button) return;
     applyNoteMark(button.dataset.mark);
+    queueNoteSave();
+    paintNoteMarks();
   });
   $("note-title").addEventListener("input", queueNoteSave);
-  $("note-body").addEventListener("input", queueNoteSave);
+  $("note-body").addEventListener("input", () => {
+    syncNotePlaceholder($("note-body"));
+    queueNoteSave();
+  });
+  $("note-body").addEventListener("paste", (event) => {
+    const html = event.clipboardData?.getData("text/html");
+    const text = event.clipboardData?.getData("text/plain") || "";
+    if (!html && !text) return;
+    event.preventDefault();
+    const plain = text.split("\n").map((line) => `<div>${line ? line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : "<br>"}</div>`).join("");
+    document.execCommand("insertHTML", false, html ? sanitizeNoteHtml(html) : plain);
+    syncNotePlaceholder($("note-body"));
+    queueNoteSave();
+  });
+  $("note-body").addEventListener("change", (event) => {
+    const box = event.target;
+    if (box?.type !== "checkbox") return;
+    if (box.checked) box.setAttribute("checked", "");
+    else box.removeAttribute("checked");
+    queueNoteSave();
+  });
+  document.addEventListener("selectionchange", paintNoteMarks);
   window.hushDesktop?.onMenu?.((command) => {
     if (command === "new-note") createNote();
     else if (command === "delete-note") deleteCurrentNote();

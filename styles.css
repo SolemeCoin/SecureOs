@@ -274,10 +274,36 @@ img, video { max-width: 100%; }
 #note-body {
   flex: 1;
   width: 100%;
-  resize: none;
+  min-height: 0;
+  overflow: auto;
   padding: 0;
   line-height: 1.7;
   font-size: 18px;
+}
+#note-body.is-empty::before {
+  content: "Write something here.";
+  color: rgba(167, 177, 184, 0.72);
+}
+#note-body h2 {
+  margin: 0.75em 0 0.2em;
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+#note-body strong,
+#note-body b { font-weight: 700; }
+#note-body em,
+#note-body i { font-style: italic; }
+#note-body ul,
+#note-body ol { margin: 0.4em 0 0.4em 1.25em; padding: 0; }
+#note-body li { margin: 0.15em 0; }
+#note-body input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0 8px 0 0;
+  vertical-align: -2px;
+  accent-color: #d5dee6;
 }
 .note-meta {
   display: flex;
