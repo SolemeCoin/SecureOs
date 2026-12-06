@@ -628,6 +628,7 @@ const allowedDownloads = new Set();
 const allowedImports = new Set();
 const expectedLibrary = new Map();
 const MAX_LIBRARY_VIDEO = 800 * 1024 * 1024;
+const MAX_IMPORT_READ = 4 * 1024 * 1024;
 const importDir = path.join(app.getPath("temp"), "notes-import");
 
 function rememberLibraryDownload(contentsId) {
@@ -731,7 +732,7 @@ ipcMain.handle("read-import-range", async (_event, savePath, start, end) => {
   if (typeof savePath !== "string" || !allowedImports.has(savePath)) return null;
   const from = Number(start);
   const to = Number(end);
-  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from || to - from > 2 * 1024 * 1024) return null;
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from || to - from > MAX_IMPORT_READ) return null;
   const handle = await fs.promises.open(savePath, "r");
   try {
     const length = to - from;
