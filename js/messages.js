@@ -13,6 +13,7 @@ const MAX_VOICE_MS = 3 * 60 * 1000;
 const $ = (id) => document.getElementById(id);
 
 let toast = () => {};
+let saveChatFile = null;
 let persist = () => {};
 let confirmReset = null;
 let wired = false;
@@ -550,6 +551,16 @@ async function mountFile(holder, item) {
   }
   node.src = url;
   holder.append(node);
+  if (item.media !== "image" && item.media !== "video") return;
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "msg-save";
+  save.textContent = "Save";
+  save.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (typeof saveChatFile === "function") void saveChatFile(item);
+  });
+  holder.append(save);
 }
 
 function forgetFile(item) {
@@ -1164,12 +1175,13 @@ async function sendChosenFiles(files) {
   }
 }
 
-export function wireMessages(notify, save, confirm) {
+export function wireMessages(notify, save, confirm, saveFile) {
   if (wired) return;
   wired = true;
   if (typeof notify === "function") toast = notify;
   if (typeof save === "function") persist = save;
   if (typeof confirm === "function") confirmReset = confirm;
+  if (typeof saveFile === "function") saveChatFile = saveFile;
   $("mode-messages")?.addEventListener("click", showMessagesMode);
   $("msg-reset")?.addEventListener("click", () => {
     void resetKey();

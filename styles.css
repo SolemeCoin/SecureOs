@@ -107,6 +107,47 @@ img, video { max-width: 100%; }
   color: var(--text);
 }
 #note-search:focus { outline: none; background: rgba(255, 255, 255, 0.04); }
+.note-folders {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 132px;
+  overflow: auto;
+  margin: 4px 0 8px;
+}
+.note-folder-row { display: flex; align-items: center; min-width: 0; }
+.note-folder-tab {
+  width: auto;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.note-folder-tab.on { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+.note-folder-tab:hover { color: var(--text); }
+.note-folder-x {
+  width: 22px;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+}
+.note-folder-x:hover { color: var(--text); }
+.note-folder {
+  width: auto;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 0;
+}
 .note-list { overflow: auto; display: flex; flex-direction: column; gap: 1px; min-height: 0; flex: 1; }
 .note-item {
   width: 100%;
@@ -1061,6 +1102,16 @@ input:focus, select:focus, button:focus-visible {
   border-radius: 16px;
 }
 .msg-file audio { width: min(260px, 100%); margin-top: 4px; }
+.msg-save {
+  width: auto;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.msg-save:hover { color: var(--text); }
 .msg-compose textarea {
   flex: 1;
   resize: none;

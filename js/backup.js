@@ -11,19 +11,27 @@ function bytesToAscii(bytes) {
   return text;
 }
 
-export function encodeHeader(header) {
+function sealRelOk(rel) {
+  return rel === "state.bin"
+    || rel === "cookies.bin"
+    || rel === "manifest.bin"
+    || /^files\/[a-f0-9]{32}$/.test(rel)
+    || /^mail\/[0-9A-Za-z-]{8,80}\.bin$/.test(rel);
+}
+
+export function encodeHeader(header, version = 1) {
   const json = new TextEncoder().encode(JSON.stringify(header));
   if (json.byteLength > MAX_HEADER) throw new Error("There are too many files to export in one backup.");
   const out = new Uint8Array(16 + json.byteLength);
   out.set(new TextEncoder().encode(MAGIC), 0);
   const view = new DataView(out.buffer);
-  view.setUint32(8, 1, true);
+  view.setUint32(8, version === 2 ? 2 : 1, true);
   view.setUint32(12, json.byteLength, true);
   out.set(json, 16);
   return out;
 }
 
-function validateHeader(header, fileSize, bodyStart) {
+function validateHeader(header, fileSize, bodyStart, version) {
   if (!header || header.format !== 1 || !Array.isArray(header.items)) {
     throw new Error("This file is not a Notes backup.");
   }
@@ -69,6 +77,22 @@ function validateHeader(header, fileSize, bodyStart) {
       b64ToBuf(item.thumbCt);
     }
   }
+  const seal = version === 2 && Array.isArray(header.seal) ? header.seal : [];
+  if (version === 2 && header.seal != null && !Array.isArray(header.seal)) {
+    throw new Error("This backup is damaged.");
+  }
+  if (seal.length > 20000) throw new Error("This backup is damaged.");
+  const seenRel = new Set();
+  for (const part of seal) {
+    if (!part || typeof part.rel !== "string" || seenRel.has(part.rel) || !sealRelOk(part.rel)) {
+      throw new Error("This backup is damaged.");
+    }
+    if (!Number.isInteger(part.len) || part.len < 1 || part.len > 80 * 1024 * 1024) {
+      throw new Error("This backup is damaged.");
+    }
+    seenRel.add(part.rel);
+    cursor += part.len;
+  }
   if (cursor !== fileSize) throw new Error("This backup file is incomplete or has been edited.");
   return { salt, verifierIv, verifierCt };
 }
@@ -80,7 +104,7 @@ export async function readBackupHeader(file) {
   if (magic !== MAGIC) throw new Error("This file is not a Notes backup.");
   const version = prefix.getUint32(8, true);
   const headerLen = prefix.getUint32(12, true);
-  if (version !== 1) throw new Error("This backup was made by a newer version of Notes.");
+  if (version !== 1 && version !== 2) throw new Error("This backup was made by a newer version of Notes.");
   if (headerLen < 2 || headerLen > MAX_HEADER || 16 + headerLen > file.size) {
     throw new Error("This backup is damaged.");
   }
@@ -92,8 +116,8 @@ export async function readBackupHeader(file) {
     throw new Error("This backup is damaged.");
   }
   const bodyStart = 16 + headerLen;
-  const verified = validateHeader(header, file.size, bodyStart);
-  return { header, bodyStart, ...verified };
+  const verified = validateHeader(header, file.size, bodyStart, version);
+  return { header, bodyStart, version, ...verified };
 }
 
 export function recordToHeaderItem(record) {
@@ -126,13 +150,15 @@ export async function buildBackupHeader(meta, records) {
   };
 }
 
-export async function writeBackupFile(writable, meta, onProgress) {
+export async function writeBackupFile(writable, meta, onProgress, extras = {}) {
   const records = await listItems();
+  const seal = Array.isArray(extras.seal) ? extras.seal : [];
   const header = await buildBackupHeader(meta, records);
-  const headerBytes = encodeHeader(header);
+  header.seal = seal.map((part) => ({ rel: part.rel, len: part.size }));
+  const headerBytes = encodeHeader(header, 2);
   await writable.write(headerBytes);
   let done = 0;
-  const total = records.reduce((sum, record) => sum + record.chunkCount, 0) || 1;
+  const total = records.reduce((sum, record) => sum + record.chunkCount, 0) + seal.length || 1;
   for (const record of records) {
     for (let index = 0; index < record.chunkCount; index += 1) {
       const ct = await readChunk(record.id, record.gen, index);
@@ -143,6 +169,17 @@ export async function writeBackupFile(writable, meta, onProgress) {
       done += 1;
       onProgress(done / total);
     }
+  }
+  for (const part of seal) {
+    const raw = await extras.readSeal(part.rel);
+    if (!raw) throw new Error("A saved browser file is damaged, so the backup was stopped.");
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    if (bytes.byteLength !== part.size) {
+      throw new Error("A saved browser file is damaged, so the backup was stopped.");
+    }
+    await writable.write(bytes);
+    done += 1;
+    onProgress(done / total);
   }
 }
 
@@ -181,6 +218,7 @@ export async function importBackupBody(file, parsed, onProgress, renameIds) {
     records.push({ ...headerItemToRecord(item), id });
   }
   return {
+    offset,
     meta: {
       v: 1,
       iterations: parsed.header.iterations,

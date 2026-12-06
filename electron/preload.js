@@ -97,6 +97,18 @@ contextBridge.exposeInMainWorld("hushDesktop", {
   deleteMessageFile(id) {
     return ipcRenderer.invoke("delete-message-file", id);
   },
+  listSealFiles() {
+    return ipcRenderer.invoke("list-seal-files");
+  },
+  readSealFile(rel) {
+    return ipcRenderer.invoke("read-seal-file", rel);
+  },
+  clearSeal(accountId) {
+    return ipcRenderer.invoke("clear-seal", accountId);
+  },
+  writeSealFile(accountId, rel, bytes) {
+    return ipcRenderer.invoke("write-seal-file", accountId, rel, bytes);
+  },
   sealBrowser(json, options) {
     return ipcRenderer.invoke("seal-browser", json, options && typeof options === "object" ? options : {});
   },

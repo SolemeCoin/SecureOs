@@ -103,6 +103,7 @@
       <label class="note-search">
         <input id="note-search" type="search" placeholder="Search" autocomplete="off" aria-label="Search">
       </label>
+      <div id="note-folders" class="note-folders"></div>
       <div id="note-list" class="note-list"></div>
     </aside>
     <section class="note-main">
@@ -129,7 +130,7 @@
           </button>
         </div>
         <input id="note-title" type="text" placeholder="Welcome" autocomplete="off" spellcheck="true">
-        <p class="note-meta"><span id="note-count"></span><span id="note-when"></span></p>
+        <p class="note-meta"><span id="note-count"></span><select id="note-folder" class="note-folder" aria-label="Folder"></select><span id="note-when"></span></p>
         <textarea id="note-body" placeholder="Write something here." spellcheck="true"></textarea>
       </div>
     </section>

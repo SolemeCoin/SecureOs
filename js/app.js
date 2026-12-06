@@ -161,6 +161,8 @@ function syncMenu() {
 }
 
 let notes = [];
+let folders = [];
+let noteFolder = "";
 let noteId = "";
 let noteQuery = "";
 let noteSaveTimer = 0;
@@ -209,7 +211,7 @@ function clearLegacyAppStorage() {
 
 function sealedPayload() {
   captureNoteFields();
-  return JSON.stringify({ notes, browser: exportBrowserState(), messages: exportMessagesState() });
+  return JSON.stringify({ notes, folders, browser: exportBrowserState(), messages: exportMessagesState() });
 }
 
 function scheduleSealedSave() {
@@ -225,7 +227,7 @@ async function saveSealedNow(capture = true) {
   clearTimeout(sealTimer);
   clearTimeout(noteSaveTimer);
   if (capture) captureNoteFields();
-  await window.hushDesktop.writeBrowserState(JSON.stringify({ notes, browser: exportBrowserState(), messages: exportMessagesState() }));
+  await window.hushDesktop.writeBrowserState(JSON.stringify({ notes, folders, browser: exportBrowserState(), messages: exportMessagesState() }));
 }
 
 function writeNotes() {
@@ -243,7 +245,12 @@ async function applySealedState(rawText) {
   }
   const legacyNotes = readLegacyNotes();
   const legacyBrowser = legacyBrowserState();
+  folders = cleanFolders(data?.folders);
+  const knownFolders = new Set(folders.map((folder) => folder.id));
   const sealedNotes = Array.isArray(data?.notes) ? data.notes.filter((note) => note && typeof note.id === "string") : [];
+  for (const note of sealedNotes) {
+    if (!knownFolders.has(note.folder)) note.folder = "";
+  }
   for (const note of sealedNotes) {
     if (!noteIsPlaceholder(note)) continue;
     if (note.title === "Welcome") note.title = "";
@@ -320,9 +327,25 @@ function noteStats(text) {
   return words === 1 ? "1 word" : `${words} words`;
 }
 
+function cleanFolders(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (!item || typeof item.id !== "string" || !/^[0-9a-f-]{36}$/i.test(item.id) || seen.has(item.id)) continue;
+    const name = String(item.name || "").replace(/[\u0000-\u001f]/g, "").trim().slice(0, 40);
+    if (!name) continue;
+    seen.add(item.id);
+    out.push({ id: item.id, name });
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
 function orderedNotes() {
   const query = noteQuery.trim().toLowerCase();
   return [...notes]
+    .filter((note) => !noteFolder || note.folder === noteFolder)
     .filter((note) => !query || `${note.title || ""}\n${note.body || ""}`.toLowerCase().includes(query))
     .sort((a, b) => {
       const pin = Number(Boolean(b.pin)) - Number(Boolean(a.pin));
@@ -331,14 +354,62 @@ function orderedNotes() {
     });
 }
 
+function renderNoteFolders() {
+  const host = $("note-folders");
+  if (!host) return;
+  host.replaceChildren();
+  const all = document.createElement("button");
+  all.type = "button";
+  all.className = "note-folder-tab";
+  all.classList.toggle("on", !noteFolder);
+  all.textContent = "All";
+  all.addEventListener("click", () => {
+    noteFolder = "";
+    renderNotes();
+  });
+  host.append(all);
+  for (const folder of folders) {
+    const row = document.createElement("div");
+    row.className = "note-folder-row";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "note-folder-tab";
+    button.classList.toggle("on", noteFolder === folder.id);
+    button.textContent = folder.name;
+    button.addEventListener("click", () => {
+      noteFolder = folder.id;
+      renderNotes();
+    });
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "note-folder-x";
+    remove.setAttribute("aria-label", "Remove folder");
+    remove.textContent = "×";
+    remove.addEventListener("click", () => {
+      void removeFolder(folder.id);
+    });
+    row.append(button, remove);
+    host.append(row);
+  }
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "note-folder-tab";
+  add.textContent = "New folder";
+  add.addEventListener("click", () => {
+    void createFolder();
+  });
+  host.append(add);
+}
+
 function renderNotes() {
+  renderNoteFolders();
   const list = $("note-list");
   list.replaceChildren();
   const ordered = orderedNotes();
   if (!ordered.length) {
     const empty = document.createElement("p");
     empty.className = "note-empty";
-    empty.textContent = noteQuery.trim() ? "No notes match." : "No notes yet.";
+    empty.textContent = noteQuery.trim() ? "No notes match." : noteFolder ? "No notes in this folder." : "No notes yet.";
     list.append(empty);
   }
   for (const note of ordered) {
@@ -371,6 +442,22 @@ function renderNotes() {
   }
   const count = $("note-count");
   if (count) count.textContent = noteStats(body ? body.value : current?.body || "");
+  const folderPick = $("note-folder");
+  if (folderPick && document.activeElement !== folderPick) {
+    folderPick.replaceChildren();
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = "No folder";
+    folderPick.append(none);
+    for (const folder of folders) {
+      const option = document.createElement("option");
+      option.value = folder.id;
+      option.textContent = folder.name;
+      folderPick.append(option);
+    }
+    const chosen = current?.folder && folders.some((folder) => folder.id === current.folder) ? current.folder : "";
+    folderPick.value = chosen;
+  }
   const when = $("note-when");
   if (when) when.textContent = current ? noteWhen(current.updated) : "";
 }
@@ -389,6 +476,7 @@ function createNote() {
   const search = $("note-search");
   if (search) search.value = "";
   const note = blankNote();
+  if (noteFolder) note.folder = noteFolder;
   notes.unshift(note);
   noteId = note.id;
   writeNotes();
@@ -410,6 +498,7 @@ function duplicateNote() {
     title: title ? `${title} copy` : "Copy",
     body: current.body || "",
     pin: false,
+    folder: current.folder || "",
     updated: Date.now(),
   };
   notes.unshift(copy);
@@ -418,6 +507,53 @@ function duplicateNote() {
   show(desk);
   renderNotes();
   $("note-title").focus();
+}
+
+async function createFolder() {
+  const values = await prompt({
+    title: "New folder",
+    confirmText: "Create",
+    fields: [{ key: "name", label: "Name", required: true }],
+    validate(values) {
+      return String(values.name || "").trim() ? "" : "Enter a name.";
+    },
+  });
+  if (!values) return;
+  const name = String(values.name || "").replace(/[\u0000-\u001f]/g, "").trim().slice(0, 40);
+  if (!name) return;
+  if (folders.length >= 30) {
+    toastMessage("There are already 30 folders.");
+    return;
+  }
+  const folder = { id: crypto.randomUUID(), name };
+  folders.push(folder);
+  noteFolder = folder.id;
+  const current = notes.find((note) => note.id === noteId);
+  if (current) {
+    captureNoteFields();
+    current.folder = folder.id;
+  }
+  writeNotes();
+  renderNotes();
+}
+
+async function removeFolder(id) {
+  const folder = folders.find((item) => item.id === id);
+  if (!folder) return;
+  const values = await prompt({
+    title: "Remove folder?",
+    body: "Notes in it stay in the list.",
+    confirmText: "Remove",
+    danger: true,
+  });
+  if (!values) return;
+  folders = folders.filter((item) => item.id !== id);
+  for (const note of notes) {
+    if (note.folder === id) note.folder = "";
+  }
+  if (noteFolder === id) noteFolder = "";
+  writeNotes();
+  renderNotes();
 }
 
 function toggleNotePin() {
@@ -1540,6 +1676,25 @@ async function addBrowserPhoto(payload) {
   }
 }
 
+async function saveChatMedia(item) {
+  if (!state.ready || !state.mediaKey || state.critical) {
+    toastMessage("Wait until the notebook is open.");
+    return;
+  }
+  if (!item || (item.media !== "image" && item.media !== "video") || !item.fileId) return;
+  const raw = await window.hushDesktop?.readMessageFile(item.fileId);
+  const bytes = raw instanceof Uint8Array ? raw : raw ? new Uint8Array(raw) : null;
+  if (!bytes?.byteLength) {
+    toastMessage("That file is not on this computer.");
+    return;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const name = item.name || (item.media === "video" ? "video" : "photo");
+  const type = item.mime || (item.media === "video" ? "video/mp4" : "image/jpeg");
+  await addFiles([new File([copy], name, { type })]);
+}
+
 async function addFiles(files) {
   const list = [...files].filter((file) => file.size > 0 && !file.name.startsWith("."));
   if (!state.ready || !state.mediaKey) return;
@@ -2056,7 +2211,7 @@ async function changePassword() {
 async function exportBackup() {
   const values = await prompt({
     title: "Export encrypted backup",
-    body: "The backup stays encrypted. Anyone who gets the file still needs this password.",
+    body: "The backup stays encrypted. It includes notes, messages, and the browser, along with the files. Anyone who gets the file still needs this password.",
     confirmText: "Choose save location",
     fields: [
       { key: "password", label: "Password", type: "password", autocomplete: "current-password", required: true },
@@ -2091,8 +2246,18 @@ async function exportBackup() {
       });
       writable = await handle.createWritable();
       setBusy("Exporting backup", "The copy stays encrypted.", 0);
+      if (window.hushDesktop?.sealBrowser) {
+        closeBrowser();
+        await window.hushDesktop.closePopups?.();
+        await window.hushDesktop.sealBrowser(sealedPayload(), { relaunch: false, keepPlain: true });
+        reopenBrowser();
+      }
+      const seal = window.hushDesktop?.listSealFiles ? await window.hushDesktop.listSealFiles() : [];
       await writeBackupFile(writable, state.meta, (ratio) => {
         setBusy("Exporting backup", "The copy stays encrypted.", ratio);
+      }, {
+        seal: Array.isArray(seal) ? seal : [],
+        readSeal: (rel) => window.hushDesktop.readSealFile(rel),
       });
       await writable.close();
       writable = null;
@@ -2123,7 +2288,7 @@ async function importBackup(replace) {
   if (replace) {
     const values = await prompt({
       title: "Replace these files?",
-      body: "Importing replaces the files opened with this password. Files are not merged.",
+      body: "Importing replaces the files opened with this password. A backup from this version also replaces notes, messages, and the browser. Files are not merged.",
       confirmText: "Replace",
       danger: true,
       fields: [{ key: "word", label: "Type REPLACE", required: true, autocomplete: "off" }],
@@ -2183,6 +2348,16 @@ async function importBackup(replace) {
       }, rename);
       loaded.meta.id = slot;
       await commitVault(loaded.meta, loaded.records);
+      if (parsed.version === 2 && Array.isArray(parsed.header.seal) && parsed.header.seal.length && window.hushDesktop?.writeSealFile) {
+        await window.hushDesktop.clearSeal(slot);
+        let sealOffset = loaded.offset;
+        for (const part of parsed.header.seal) {
+          const bytes = new Uint8Array(await file.slice(sealOffset, sealOffset + part.len).arrayBuffer());
+          sealOffset += part.len;
+          const wrote = await window.hushDesktop.writeSealFile(slot, part.rel, bytes);
+          if (!wrote) throw new Error("Could not restore the saved browser.");
+        }
+      }
       state.meta = loaded.meta;
       state.hasNotebook = true;
       clearBusy();
@@ -2625,7 +2800,15 @@ function wire() {
   });
 
   setBrowserPersist(() => scheduleSealedSave());
-  wireMessages(toastMessage, () => scheduleSealedSave(), prompt);
+  wireMessages(toastMessage, () => scheduleSealedSave(), prompt, saveChatMedia);
+  $("note-folder")?.addEventListener("change", () => {
+    const current = notes.find((note) => note.id === noteId);
+    if (!current) return;
+    captureNoteFields();
+    current.folder = $("note-folder").value;
+    writeNotes();
+    renderNotes();
+  });
   window.hushDesktop?.onFlushState?.(() => {
     window.hushDesktop.flushStateDone(state.mediaKey ? sealedPayload() : "");
   });

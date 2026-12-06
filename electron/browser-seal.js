@@ -416,6 +416,69 @@ function createBrowserSeal(app) {
     return { already: false, state, cookies, hadSeal };
   }
 
+  function sealRel(rel) {
+    if (rel === "state.bin" || rel === "cookies.bin" || rel === "manifest.bin") return rel;
+    if (/^files\/[a-f0-9]{32}$/.test(rel)) return rel;
+    if (/^mail\/[0-9A-Za-z-]{8,80}\.bin$/.test(rel)) return rel;
+    return "";
+  }
+
+  function sealPath(rel) {
+    const safe = sealRel(rel);
+    if (!safe) throw new Error("Bad backup file.");
+    const root = path.resolve(locations().sealed);
+    const dest = path.resolve(root, ...safe.split("/"));
+    if (dest !== root && !dest.startsWith(root + path.sep)) throw new Error("Bad backup file.");
+    return dest;
+  }
+
+  async function listSeal() {
+    const dirs = locations();
+    const out = [];
+    const add = async (rel) => {
+      const abs = sealPath(rel);
+      if (!fs.existsSync(abs)) return;
+      const stat = await fs.promises.stat(abs);
+      if (!stat.isFile() || stat.size < 1) return;
+      if (stat.size > 80 * 1024 * 1024) throw new Error("A saved browser file is too large to export.");
+      out.push({ rel, size: stat.size });
+    };
+    for (const name of ["manifest.bin", "cookies.bin", "state.bin"]) await add(name);
+    if (fs.existsSync(dirs.files)) {
+      for (const name of await fs.promises.readdir(dirs.files)) {
+        if (/^[a-f0-9]{32}$/.test(name)) await add(`files/${name}`);
+      }
+    }
+    if (fs.existsSync(dirs.mail)) {
+      for (const name of await fs.promises.readdir(dirs.mail)) {
+        if (/^[0-9A-Za-z-]{8,80}\.bin$/.test(name)) await add(`mail/${name}`);
+      }
+    }
+    return out;
+  }
+
+  async function readSeal(rel) {
+    return fs.promises.readFile(sealPath(rel));
+  }
+
+  async function clearSeal() {
+    const dirs = locations();
+    await fs.promises.rm(dirs.files, { recursive: true, force: true });
+    await fs.promises.rm(dirs.mail, { recursive: true, force: true });
+    await fs.promises.rm(dirs.manifest, { force: true });
+    await fs.promises.rm(dirs.cookies, { force: true });
+    await fs.promises.rm(dirs.state, { force: true });
+    await fs.promises.mkdir(dirs.sealed, { recursive: true });
+  }
+
+  async function writeSeal(rel, bytes) {
+    const dest = sealPath(rel);
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    if (!buf.length || buf.length > 80 * 1024 * 1024) throw new Error("A saved browser file is too large to import.");
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+    await fs.promises.writeFile(dest, buf);
+  }
+
   async function wipeFiles() {
     const dirs = locations();
     clearKey();
@@ -435,6 +498,10 @@ function createBrowserSeal(app) {
     saveMail,
     readMail,
     deleteMail,
+    listSeal,
+    readSeal,
+    clearSeal,
+    writeSeal,
     sealProfile,
     begin,
     wipeFiles,

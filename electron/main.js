@@ -646,6 +646,39 @@ ipcMain.handle("read-message-file", async (event, id) => {
   }
 });
 
+function sealAccount(accountId) {
+  browserSeal.useSlot(accountId === "vault" ? "" : accountId);
+}
+
+ipcMain.handle("list-seal-files", async (event) => {
+  if (!fromApp(event)) return [];
+  return browserSeal.listSeal();
+});
+
+ipcMain.handle("read-seal-file", async (event, rel) => {
+  if (!fromApp(event)) return null;
+  try {
+    return await browserSeal.readSeal(rel);
+  } catch (error) {
+    console.error(error);
+    return null;
+  }
+});
+
+ipcMain.handle("clear-seal", async (event, accountId) => {
+  if (!fromApp(event)) return false;
+  sealAccount(accountId);
+  await browserSeal.clearSeal();
+  return true;
+});
+
+ipcMain.handle("write-seal-file", async (event, accountId, rel, bytes) => {
+  if (!fromApp(event)) return false;
+  sealAccount(accountId);
+  await browserSeal.writeSeal(rel, bytes);
+  return true;
+});
+
 ipcMain.handle("delete-message-file", async (event, id) => {
   if (!fromApp(event)) return false;
   try {
