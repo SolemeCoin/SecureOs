@@ -1,5 +1,6 @@
 const { app, BrowserWindow, Menu, dialog, protocol, session, net, ipcMain, shell, clipboard, webContents } = require("electron");
 const { spawn, spawnSync } = require("child_process");
+const https = require("https");
 const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
@@ -120,6 +121,96 @@ function archiveUrl(tag) {
   return `https://github.com/SolemeCoin/SecureOs/archive/refs/tags/${tag}.zip`;
 }
 
+function updateHostAllowed(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  return host === "github.com"
+    || host === "codeload.github.com"
+    || host === "release-assets.githubusercontent.com"
+    || host.endsWith(".githubusercontent.com");
+}
+
+function downloadToFile(url, dest, limits) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      fs.rmSync(dest, { force: true });
+      reject(error instanceof Error ? error : new Error("The update could not be downloaded."));
+    };
+    const request = (current, redirectsLeft) => {
+      let parsed;
+      try {
+        parsed = new URL(current);
+      } catch {
+        fail(new Error("The update could not be downloaded."));
+        return;
+      }
+      if (parsed.protocol !== "https:" || !updateHostAllowed(parsed.hostname)) {
+        fail(new Error("The update could not be downloaded."));
+        return;
+      }
+      const req = https.get(current, { headers: { "User-Agent": "Notes" } }, (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          if (redirectsLeft <= 0) {
+            fail(new Error("The update could not be downloaded."));
+            return;
+          }
+          request(new URL(res.headers.location, current).toString(), redirectsLeft - 1);
+          return;
+        }
+        if (status !== 200) {
+          res.resume();
+          fail(new Error(`The update could not be downloaded (${status}).`));
+          return;
+        }
+        const file = fs.createWriteStream(dest);
+        res.pipe(file);
+        file.on("error", () => fail(new Error("The update could not be downloaded.")));
+        res.on("error", () => fail(new Error("The update could not be downloaded.")));
+        file.on("finish", () => {
+          file.close(() => {
+            try {
+              const info = fs.statSync(dest);
+              const magic = Buffer.alloc(limits.magic.length);
+              const handle = fs.openSync(dest, "r");
+              fs.readSync(handle, magic, 0, magic.length, 0);
+              fs.closeSync(handle);
+              if (info.size < limits.min || info.size > limits.max || !magic.equals(limits.magic)) {
+                fail(new Error("The update download was not valid."));
+                return;
+              }
+              if (settled) return;
+              settled = true;
+              resolve(info.size);
+            } catch {
+              fail(new Error("The update download was not valid."));
+            }
+          });
+        });
+      });
+      req.on("error", () => fail(new Error("The update could not be downloaded.")));
+    };
+    request(url, 5);
+  });
+}
+
+function runUpdater(scriptPath, pairs) {
+  const system = process.env.SystemRoot || "C:\\Windows";
+  const powershell = path.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const quote = (value) => `"${String(value).replace(/"/g, "")}"`;
+  const tail = pairs.map(([flag, value]) => `${flag} ${quote(value)}`).join(" ");
+  const command = `start "" /min ${quote(powershell)} -NoProfile -ExecutionPolicy Bypass -File ${quote(scriptPath)} ${tail}`;
+  const child = spawn(path.join(system, "System32", "cmd.exe"), ["/d", "/c", command], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.unref();
+}
+
 const APPLY_UPDATE = `
 param(
   [Parameter(Mandatory = $true)][int]$WaitPid,
@@ -148,7 +239,6 @@ if (-not (Test-Path -LiteralPath $npm)) { $npm = "npm" }
 & $npm install --include=dev
 if ($LASTEXITCODE -ne 0) {
   Write-Host "Could not finish installing the update."
-  exit 1
 }
 Start-Process -FilePath (Join-Path $Dest "start.bat") -WorkingDirectory $Dest
 `;
@@ -169,28 +259,30 @@ function Wait-Gone([int]$ProcessId) {
   }
 }
 Wait-Gone $WaitPid
-Wait-Gone $ParentPid
-Start-Sleep -Milliseconds 800
 $destDir = Split-Path -Parent $Dest
 $staged = Join-Path $destDir ".notes-update.exe"
+$leaf = Split-Path -Leaf $Dest
+$backup = Join-Path $destDir ($leaf + ".old")
 Copy-Item -LiteralPath $Source -Destination $staged -Force
 $replaced = $false
-foreach ($try in 1..30) {
+foreach ($try in 1..180) {
   try {
-    if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force -ErrorAction Stop }
+    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction Stop }
+    if (Test-Path -LiteralPath $Dest) { Rename-Item -LiteralPath $Dest -NewName ($leaf + ".old") -ErrorAction Stop }
     Move-Item -LiteralPath $staged -Destination $Dest -Force -ErrorAction Stop
     $replaced = $true
+    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
     break
   } catch {
-    Start-Sleep -Milliseconds 500
+    if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $Dest)) {
+      Rename-Item -LiteralPath $backup -NewName $leaf -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 1
   }
 }
-if (-not $replaced) {
-  Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-  Write-Host "Could not replace Notes."
-  exit 1
-}
-Start-Process -FilePath $Dest -WorkingDirectory $destDir
+if (-not $replaced) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath $Dest) { Start-Process -FilePath $Dest -WorkingDirectory $destDir }
+if (-not $replaced) { exit 1 }
 `;
 
 async function installRelease(tag) {
@@ -200,16 +292,11 @@ async function installRelease(tag) {
   fs.rmSync(root, { recursive: true, force: true });
   fs.mkdirSync(unpacked, { recursive: true });
   notify("Downloading the update.");
-  const response = await fetch(archiveUrl(tag), {
-    headers: { "User-Agent": "Notes" },
-    redirect: "follow",
+  await downloadToFile(archiveUrl(tag), zipPath, {
+    min: 1024,
+    max: 80 * 1024 * 1024,
+    magic: Buffer.from("PK"),
   });
-  if (!response.ok) throw new Error("The update could not be downloaded.");
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
-    throw new Error("The update download was not valid.");
-  }
-  fs.writeFileSync(zipPath, bytes);
   const tar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
   const extracted = spawnSync(tar, ["-xf", zipPath, "-C", unpacked], { windowsHide: true });
   if (extracted.status !== 0) throw new Error("The update could not be unpacked.");
@@ -220,16 +307,11 @@ async function installRelease(tag) {
   if (manifest.version !== tag.replace(/^v/, "")) throw new Error("The update did not match the release.");
   const scriptPath = path.join(root, "apply.ps1");
   fs.writeFileSync(scriptPath, APPLY_UPDATE.trimStart(), "utf8");
-  const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const child = spawn(powershell, [
-    "-NoProfile",
-    "-ExecutionPolicy", "Bypass",
-    "-File", scriptPath,
-    "-WaitPid", String(process.pid),
-    "-Source", source,
-    "-Dest", APP_ROOT,
-  ], { detached: true, stdio: "ignore" });
-  child.unref();
+  runUpdater(scriptPath, [
+    ["-WaitPid", String(process.pid)],
+    ["-Source", source],
+    ["-Dest", APP_ROOT],
+  ]);
   notify("Notes will close and reopen with the update.");
   app.quit();
 }
@@ -262,31 +344,19 @@ async function installPortableRelease(release) {
   fs.rmSync(root, { recursive: true, force: true });
   fs.mkdirSync(root, { recursive: true });
   notify("Downloading the update.");
-  const response = await fetch(portableDownloadUrl(tag), {
-    headers: { "User-Agent": "Notes", Accept: "application/octet-stream" },
-    redirect: "follow",
+  await downloadToFile(portableDownloadUrl(tag), downloadPath, {
+    min: 30 * 1024 * 1024,
+    max: 400 * 1024 * 1024,
+    magic: Buffer.from("MZ"),
   });
-  if (!response.ok) throw new Error("The update could not be downloaded.");
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length < 30 * 1024 * 1024 || bytes.length > 400 * 1024 * 1024) {
-    throw new Error("The update download was not valid.");
-  }
-  if (bytes[0] !== 0x4d || bytes[1] !== 0x5a) throw new Error("The update download was not valid.");
-  fs.writeFileSync(downloadPath, bytes);
   const scriptPath = path.join(root, "apply-exe.ps1");
   fs.writeFileSync(scriptPath, APPLY_PORTABLE.trimStart(), "utf8");
-  const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const parentPid = Number.isInteger(process.ppid) && process.ppid !== process.pid ? process.ppid : 0;
-  const child = spawn(powershell, [
-    "-NoProfile",
-    "-ExecutionPolicy", "Bypass",
-    "-File", scriptPath,
-    "-WaitPid", String(process.pid),
-    "-ParentPid", String(parentPid),
-    "-Source", downloadPath,
-    "-Dest", dest,
-  ], { detached: true, stdio: "ignore" });
-  child.unref();
+  runUpdater(scriptPath, [
+    ["-WaitPid", String(process.pid)],
+    ["-ParentPid", "0"],
+    ["-Source", downloadPath],
+    ["-Dest", dest],
+  ]);
   notify("Notes will close and reopen with the update.");
   app.quit();
 }
