@@ -97,7 +97,7 @@ export async function readBackupHeader(file) {
 }
 
 export function recordToHeaderItem(record) {
-  return {
+  const item = {
     id: record.id,
     gen: 1,
     chunkCount: record.chunkCount,
@@ -109,6 +109,8 @@ export function recordToHeaderItem(record) {
     thumbIv: record.thumbIv ? bufToB64(record.thumbIv) : null,
     thumbCt: record.thumbCt ? bufToB64(record.thumbCt) : null,
   };
+  if (record.bound === 1) item.bound = 1;
+  return item;
 }
 
 export async function buildBackupHeader(meta, records) {
@@ -145,7 +147,7 @@ export async function writeBackupFile(writable, meta, onProgress) {
 }
 
 export function headerItemToRecord(item) {
-  return {
+  const record = {
     id: item.id,
     gen: 1,
     chunkCount: item.chunkCount,
@@ -157,6 +159,8 @@ export function headerItemToRecord(item) {
     thumbIv: item.thumbIv ? b64ToBuf(item.thumbIv) : null,
     thumbCt: item.thumbCt ? b64ToBuf(item.thumbCt) : null,
   };
+  if (item.bound === 1) record.bound = 1;
+  return record;
 }
 
 export async function importBackupBody(file, parsed, onProgress, renameIds) {

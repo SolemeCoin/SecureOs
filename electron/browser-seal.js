@@ -144,9 +144,30 @@ function createBrowserSeal(app) {
     return decryptBuffer(await fs.promises.readFile(file));
   }
 
-  async function encryptFile(src, dest) {
+  async function lanes(count, limit, worker) {
+    let cursor = 0;
+    let failure = null;
+    const lane = async () => {
+      while (!failure) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= count) return;
+        try {
+          await worker(index);
+        } catch (error) {
+          failure = error;
+        }
+      }
+    };
+    const width = Math.min(limit, count);
+    await Promise.all(Array.from({ length: width }, () => lane()));
+    if (failure) throw failure;
+  }
+
+  async function encryptFile(src, dest, aad) {
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    if (aad) cipher.setAAD(Buffer.from(String(aad), "utf8"));
     const tmp = `${dest}.part`;
     await fs.promises.mkdir(path.dirname(dest), { recursive: true });
     const out = fs.createWriteStream(tmp);
@@ -163,11 +184,11 @@ function createBrowserSeal(app) {
     }
   }
 
-  async function encryptFileRetry(src, dest) {
+  async function encryptFileRetry(src, dest, aad) {
     let last = null;
     for (let attempt = 0; attempt < 6; attempt += 1) {
       try {
-        await encryptFile(src, dest);
+        await encryptFile(src, dest, aad);
         return;
       } catch (error) {
         last = error;
@@ -178,7 +199,7 @@ function createBrowserSeal(app) {
     throw last;
   }
 
-  async function decryptFile(src, dest) {
+  async function decryptFile(src, dest, aad) {
     const stat = await fs.promises.stat(src);
     if (stat.size < 28) throw new Error("Damaged browser data.");
     const handle = await fs.promises.open(src, "r");
@@ -189,6 +210,7 @@ function createBrowserSeal(app) {
       await handle.read(tag, 0, 16, stat.size - 16);
       const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
       decipher.setAuthTag(tag);
+      if (aad) decipher.setAAD(Buffer.from(String(aad), "utf8"));
       await fs.promises.mkdir(path.dirname(dest), { recursive: true });
       const tmp = `${dest}.part`;
       if (stat.size === 28) {
@@ -320,15 +342,16 @@ function createBrowserSeal(app) {
     await collect(dirs.profile, "profile", items);
     await collect(dirs.downloads, "downloads", items);
     const manifest = [];
-    for (const item of items) {
+    await lanes(items.length, 4, async (index) => {
+      const item = items[index];
       const name = crypto.randomBytes(16).toString("hex");
       try {
-        await encryptFileRetry(item.abs, path.join(dirs.staging, "files", name));
-        manifest.push({ rel: item.rel, name });
+        await encryptFileRetry(item.abs, path.join(dirs.staging, "files", name), item.rel);
+        manifest.push({ rel: item.rel, name, aad: 1 });
       } catch (error) {
         if (!item.optional) throw error;
       }
-    }
+    });
     await writeEncrypted(path.join(dirs.staging, "manifest.bin"), JSON.stringify(manifest));
     const cookieList = Array.isArray(cookies) ? cookies : [];
     await writeEncrypted(path.join(dirs.staging, "cookies.bin"), JSON.stringify(cookieList));
@@ -350,23 +373,24 @@ function createBrowserSeal(app) {
     await fs.promises.rm(profileTmp, { recursive: true, force: true });
     await fs.promises.rm(downloadsTmp, { recursive: true, force: true });
     try {
-      for (const item of manifest) {
+      await lanes(manifest.length, 4, async (index) => {
+        const item = manifest[index];
         const rel = typeof item.rel === "string" ? item.rel : "";
         const name = typeof item.name === "string" ? item.name : "";
-        if (!/^[a-f0-9]{32}$/.test(name)) continue;
+        if (!/^[a-f0-9]{32}$/.test(name)) return;
         const slash = rel.indexOf("/");
-        if (slash <= 0) continue;
+        if (slash <= 0) return;
         const kind = rel.slice(0, slash);
         const rest = rel.slice(slash + 1);
-        if (!rest || rest.split("/").some((part) => !part || part === "." || part === "..")) continue;
+        if (!rest || rest.split("/").some((part) => !part || part === "." || part === "..")) return;
         const root = kind === "profile" ? profileTmp : kind === "downloads" ? downloadsTmp : "";
-        if (!root) continue;
+        if (!root) return;
         const dest = inside(root, rest);
-        if (!dest) continue;
+        if (!dest) return;
         const src = path.join(dirs.files, name);
-        if (!src.startsWith(dirs.files + path.sep) && src !== dirs.files) continue;
-        await decryptFile(src, dest);
-      }
+        if (!src.startsWith(dirs.files + path.sep) && src !== dirs.files) return;
+        await decryptFile(src, dest, item.aad ? rel : "");
+      });
       await fs.promises.rm(dirs.profile, { recursive: true, force: true });
       await fs.promises.rm(dirs.downloads, { recursive: true, force: true });
       if (fs.existsSync(profileTmp)) await fs.promises.rename(profileTmp, dirs.profile);

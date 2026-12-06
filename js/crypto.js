@@ -1,5 +1,6 @@
 export const ITERATIONS = 600_000;
-export const CHUNK_SIZE = 1024 * 1024;
+export const CHUNK_SIZE = 4 * 1024 * 1024;
+const CHUNK_AAD = new TextEncoder().encode("HUSH.chunk.v1");
 const VAULT_PREFIX = "HUSH.vault.v1";
 
 export function asBytes(value) {
@@ -104,20 +105,25 @@ export async function importAesKey(raw) {
   return crypto.subtle.importKey("raw", asBytes(raw), "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-export async function encryptBytes(key, plain) {
+export function chunkAad(index) {
+  const out = new Uint8Array(CHUNK_AAD.byteLength + 4);
+  out.set(CHUNK_AAD, 0);
+  new DataView(out.buffer).setUint32(CHUNK_AAD.byteLength, index, false);
+  return out;
+}
+
+export async function encryptBytes(key, plain, aad) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(
-    await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, asBytes(plain))
-  );
+  const params = { name: "AES-GCM", iv };
+  if (aad) params.additionalData = asBytes(aad);
+  const ct = new Uint8Array(await crypto.subtle.encrypt(params, key, asBytes(plain)));
   return { iv, ct };
 }
 
-export async function decryptBytes(key, iv, ct) {
-  const plain = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: asBytes(iv) },
-    key,
-    asBytes(ct)
-  );
+export async function decryptBytes(key, iv, ct, aad) {
+  const params = { name: "AES-GCM", iv: asBytes(iv) };
+  if (aad) params.additionalData = asBytes(aad);
+  const plain = await crypto.subtle.decrypt(params, key, asBytes(ct));
   return new Uint8Array(plain);
 }
 

@@ -1,6 +1,8 @@
 import {
   CHUNK_SIZE,
   ITERATIONS,
+  asBytes,
+  chunkAad,
   cleanAlbum,
   cleanMeta,
   decryptBytes,
@@ -783,16 +785,16 @@ async function hydrate() {
   const records = await listItems();
   if (session !== state.session) return;
   state.items = new Map();
+  const entries = new Array(records.length);
   let done = 0;
-  for (const rec of records) {
-    if (session !== state.session) return;
+  await eachLane(records.length, async (index) => {
+    if (session !== state.session) return false;
+    const rec = records[index];
     const entry = { rec, meta: null, thumbUrl: null, damaged: false };
     try {
       entry.meta = cleanMeta(await decryptJson(key, rec.metaIv, rec.metaCt));
-      if (session !== state.session) return;
       if (rec.thumbCt && rec.thumbIv) {
         const thumb = await decryptBytes(key, rec.thumbIv, rec.thumbCt);
-        if (session !== state.session) return;
         entry.thumbUrl = URL.createObjectURL(new Blob([thumb], { type: "image/jpeg" }));
       }
     } catch {
@@ -800,13 +802,20 @@ async function hydrate() {
     }
     if (session !== state.session) {
       revokeEntry(entry);
-      return;
+      return false;
     }
-    state.items.set(rec.id, entry);
+    entries[index] = entry;
     done += 1;
     setBusy("Opening", records.length ? `${done} of ${records.length}` : "", records.length ? done / records.length : null);
+    return true;
+  });
+  if (session !== state.session) {
+    for (const entry of entries) if (entry) revokeEntry(entry);
+    return;
   }
-  if (session !== state.session) return;
+  for (const entry of entries) {
+    if (entry) state.items.set(entry.rec.id, entry);
+  }
   const gens = new Map(records.map((rec) => [rec.id, rec.gen]));
   await garbageCollect(gens);
 }
@@ -1059,26 +1068,59 @@ function capturePreview(file) {
   });
 }
 
+const FILE_LANES = 4;
+
+async function eachLane(count, worker) {
+  let cursor = 0;
+  let stop = false;
+  let failure = null;
+  const lane = async () => {
+    while (!stop && !failure) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= count) return;
+      try {
+        const keep = await worker(index);
+        if (keep === false) stop = true;
+      } catch (error) {
+        failure = error;
+        stop = true;
+      }
+    }
+  };
+  const width = Math.min(FILE_LANES, count);
+  await Promise.all(Array.from({ length: width }, () => lane()));
+  if (failure) throw failure;
+}
+
+function boundAad(rec, index) {
+  return rec && rec.bound ? chunkAad(index) : undefined;
+}
+
 async function encryptFile(file, session, key, onProgress) {
   const id = crypto.randomUUID();
   const gen = 1;
   const chunkCount = Math.ceil(file.size / CHUNK_SIZE);
-  const ivs = [];
-  const lens = [];
+  const ivs = new Array(chunkCount);
+  const lens = new Array(chunkCount);
+  let finished = 0;
   try {
-    for (let index = 0; index < chunkCount; index += 1) {
-      if (session !== state.session) {
-        await deleteItemFiles(id);
-        return null;
-      }
+    await eachLane(chunkCount, async (index) => {
+      if (session !== state.session) return false;
       const start = index * CHUNK_SIZE;
       const slice = file.slice(start, Math.min(file.size, start + CHUNK_SIZE));
       const plain = new Uint8Array(await slice.arrayBuffer());
-      const sealed = await encryptBytes(key, plain);
+      const sealed = await encryptBytes(key, plain, chunkAad(index));
       await writeChunk(id, gen, index, sealed.ct);
-      ivs.push(sealed.iv);
-      lens.push(sealed.ct.byteLength);
-      onProgress((index + 1) / chunkCount);
+      ivs[index] = sealed.iv;
+      lens[index] = sealed.ct.byteLength;
+      finished += 1;
+      onProgress(finished / chunkCount);
+      return session === state.session;
+    });
+    if (session !== state.session) {
+      await deleteItemFiles(id);
+      return null;
     }
     return { id, gen, chunkCount, ivs, lens };
   } catch (error) {
@@ -1108,9 +1150,30 @@ async function combineDigests(digests, size) {
 }
 
 async function fingerprintParts(parts) {
+  const slice = 1024 * 1024;
   const digests = [];
-  for (const part of parts) digests.push(await digestBytes(part));
-  const size = parts.reduce((sum, part) => sum + part.byteLength, 0);
+  let pending = new Uint8Array(0);
+  let size = 0;
+  const take = async (bytes) => {
+    const data = asBytes(bytes);
+    size += data.byteLength;
+    let block = data;
+    if (pending.byteLength) {
+      const merged = new Uint8Array(pending.byteLength + data.byteLength);
+      merged.set(pending, 0);
+      merged.set(data, pending.byteLength);
+      block = merged;
+      pending = new Uint8Array(0);
+    }
+    let offset = 0;
+    while (block.byteLength - offset >= slice) {
+      digests.push(await digestBytes(block.subarray(offset, offset + slice)));
+      offset += slice;
+    }
+    if (offset < block.byteLength) pending = block.slice(offset);
+  };
+  for (const part of parts) await take(part);
+  if (pending.byteLength) digests.push(await digestBytes(pending));
   return combineDigests(digests, size);
 }
 
@@ -1144,13 +1207,19 @@ async function writeMeta(entry, meta, session, key) {
 }
 
 async function fingerprintEntry(entry, key, session) {
-  const parts = [];
+  const parts = new Array(entry.rec.chunkCount);
   const ivs = unpackIvs(entry.rec.chunkIvs, entry.rec.chunkCount);
-  for (let index = 0; index < entry.rec.chunkCount; index += 1) {
-    if (session !== state.session || state.mediaKey !== key) return "";
+  let stopped = false;
+  await eachLane(entry.rec.chunkCount, async (index) => {
+    if (stopped || session !== state.session || state.mediaKey !== key) {
+      stopped = true;
+      return false;
+    }
     const ciphertext = await readChunk(entry.rec.id, entry.rec.gen, index);
-    parts.push(await decryptBytes(key, ivs[index], ciphertext));
-  }
+    parts[index] = await decryptBytes(key, ivs[index], ciphertext, boundAad(entry.rec, index));
+    return session === state.session && state.mediaKey === key;
+  });
+  if (stopped || session !== state.session || state.mediaKey !== key) return "";
   return fingerprintParts(parts);
 }
 
@@ -1550,6 +1619,7 @@ async function addFiles(files) {
           chunkSize: CHUNK_SIZE,
           chunkLens: stored.lens,
           chunkIvs: packIvs(stored.ivs),
+          bound: 1,
           metaIv: sealedMeta.iv,
           metaCt: sealedMeta.ct,
           thumbIv,
@@ -1655,15 +1725,22 @@ async function openViewer(id) {
     if (token !== state.viewToken || session !== state.session) return;
     setBusy("Decrypting", entry.meta.name, 0);
     try {
-      const parts = [];
+      const parts = new Array(entry.rec.chunkCount);
       const ivs = unpackIvs(entry.rec.chunkIvs, entry.rec.chunkCount);
-      for (let index = 0; index < entry.rec.chunkCount; index += 1) {
-        if (token !== state.viewToken || session !== state.session) return;
+      let finished = 0;
+      let stopped = false;
+      await eachLane(entry.rec.chunkCount, async (index) => {
+        if (stopped || token !== state.viewToken || session !== state.session) {
+          stopped = true;
+          return false;
+        }
         const ct = await readChunk(entry.rec.id, gen, index);
-        parts.push(await decryptBytes(key, ivs[index], ct));
-        setBusy("Decrypting", entry.meta.name, (index + 1) / entry.rec.chunkCount);
-      }
-      if (token !== state.viewToken || session !== state.session) return;
+        parts[index] = await decryptBytes(key, ivs[index], ct, boundAad(entry.rec, index));
+        finished += 1;
+        setBusy("Decrypting", entry.meta.name, finished / entry.rec.chunkCount);
+        return token === state.viewToken && session === state.session;
+      });
+      if (stopped || token !== state.viewToken || session !== state.session) return;
       if (state.viewerUrl) URL.revokeObjectURL(state.viewerUrl);
       const blob = new Blob(parts, { type: entry.meta.type || "application/octet-stream" });
       state.viewerBlob = blob;
@@ -1882,17 +1959,22 @@ async function changePassword() {
         const rec = records[r];
         const nextGen = rec.gen + 1;
         const ivs = unpackIvs(rec.chunkIvs, rec.chunkCount);
-        const nextIvs = [];
-        const nextLens = [];
-        for (let index = 0; index < rec.chunkCount; index += 1) {
-          setBusy("Re-encrypting", `File ${r + 1} of ${records.length}`, (index + 1) / rec.chunkCount);
+        const nextIvs = new Array(rec.chunkCount);
+        const nextLens = new Array(rec.chunkCount);
+        let finished = 0;
+        await eachLane(rec.chunkCount, async (index) => {
+          if (session !== state.session) return false;
           const ct = await readChunk(rec.id, rec.gen, index);
-          const plain = await decryptBytes(oldKey, ivs[index], ct);
-          const sealed = await encryptBytes(newKey, plain);
+          const plain = await decryptBytes(oldKey, ivs[index], ct, boundAad(rec, index));
+          const sealed = await encryptBytes(newKey, plain, chunkAad(index));
           await writeChunk(rec.id, nextGen, index, sealed.ct);
-          nextIvs.push(sealed.iv);
-          nextLens.push(sealed.ct.byteLength);
-        }
+          nextIvs[index] = sealed.iv;
+          nextLens[index] = sealed.ct.byteLength;
+          finished += 1;
+          setBusy("Re-encrypting", `File ${r + 1} of ${records.length}`, finished / rec.chunkCount);
+          return session === state.session;
+        });
+        if (session !== state.session) return;
         const meta = cleanMeta(await decryptJson(oldKey, rec.metaIv, rec.metaCt));
         const sealedMeta = await encryptJson(newKey, meta);
         let thumbIv = null;
@@ -1905,6 +1987,7 @@ async function changePassword() {
         }
         nextRecords.push({
           ...rec,
+          bound: 1,
           gen: nextGen,
           chunkLens: nextLens,
           chunkIvs: packIvs(nextIvs),
