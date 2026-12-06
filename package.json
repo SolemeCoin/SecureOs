@@ -1,15 +1,40 @@
 {
   "name": "hush",
   "productName": "HUSH",
-  "version": "1.10.10",
+  "version": "1.10.11",
   "private": true,
   "description": "Private encrypted library with a built-in browser",
   "main": "electron/main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "pack": "electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.soleme.notes",
+    "productName": "Notes",
+    "executableName": "Notes",
+    "asar": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "**/*",
+      "!dist/**",
+      "!**/.git/**",
+      "!**/.cursor/**"
+    ],
+    "win": {
+      "target": "portable",
+      "icon": "icon.png",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "Notes-${version}.exe"
+    }
   },
   "devDependencies": {
-    "electron": "^35.7.5"
+    "electron": "^35.7.5",
+    "electron-builder": "^26.18.0"
   },
   "allowScripts": {
     "electron@35.7.5": true

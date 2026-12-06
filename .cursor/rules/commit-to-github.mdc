@@ -11,3 +11,4 @@ After a requested change is finished, commit it and push to the existing GitHub 
 - Use a short message that says why the change was made.
 - Push to `origin`. Do not force-push.
 - If there is nothing new to commit, do not make an empty commit.
+- When a release is published, upload both `Notes-<version>-source.zip` and `Notes-<version>.exe` with `scripts/publish-release.ps1` after the tag exists. Do not commit `dist/` or the executable.

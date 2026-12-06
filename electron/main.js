@@ -225,12 +225,20 @@ function checkForUpdates(manual) {
         type: "info",
         title: "Notes",
         message: "A new version of Notes is available.",
-        detail: `Version ${tag.replace(/^v/i, "")} can be installed now. This copy is ${app.getVersion()}. Your saved files stay on this computer.`,
-        buttons: ["Install update", "Later"],
+        detail: app.isPackaged
+          ? `Version ${tag.replace(/^v/i, "")} is ready to download. This copy is ${app.getVersion()}. Your saved files stay on this computer.`
+          : `Version ${tag.replace(/^v/i, "")} can be installed now. This copy is ${app.getVersion()}. Your saved files stay on this computer.`,
+        buttons: [app.isPackaged ? "Download" : "Install update", "Later"],
         defaultId: 0,
         cancelId: 1,
         noLink: true,
       });
+      if (choice.response === 0 && app.isPackaged) {
+        if (/^v\d+\.\d+\.\d+$/.test(tag)) {
+          await shell.openExternal(`https://github.com/SolemeCoin/SecureOs/releases/tag/${tag}`);
+        }
+        return;
+      }
       if (choice.response !== 0) return;
       try {
         await installRelease(tag);

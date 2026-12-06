@@ -24,6 +24,8 @@ Double-click `start.bat` in this folder. If Node.js is missing, the script insta
 
 After Notes opens, it asks GitHub whether a newer public release exists. **Help → Check for updates** does the same check. **Install update** downloads that release, closes Notes, copies the new files into this folder, and opens the app again. The password and your saved files are not sent. Those files stay in `%APPDATA%\Roaming\hush`. The repository is public so this check can run without signing in to GitHub.
 
+Each release also has two downloads. `Notes-<version>-source.zip` is the source. `Notes-<version>.exe` is a Windows app and does not need Node.js. A copy started from the exe uses **Download** to open that release page. Windows may ask before an unsigned app runs.
+
 ## Copyright
 
 Copyright (c) 2026 SolemeCoin. All rights reserved. See `LICENSE`.
