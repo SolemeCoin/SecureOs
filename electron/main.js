@@ -324,6 +324,23 @@ function permissionKey(origin, permission) {
   return `${origin}\n${permission}`;
 }
 
+function topOrigin(details) {
+  try {
+    const frame = details && details.frame;
+    const top = frame && frame.top ? frame.top : frame;
+    return siteOrigin(top && top.url);
+  } catch {
+    return "";
+  }
+}
+
+function thirdPartyRequest(details) {
+  if (!details || details.resourceType === "mainFrame") return false;
+  const target = siteOrigin(details.url);
+  const page = topOrigin(details) || siteOrigin(details.referrer);
+  return Boolean(target && page && target !== page);
+}
+
 function permissionLabel(permission, details) {
   if (permission === "media") {
     const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : [];
@@ -408,6 +425,31 @@ function configureGuestBrowser() {
     }).catch(() => {
       callback(false);
     });
+  });
+  const pageFilter = { urls: ["http://*/*", "https://*/*"] };
+  guest.webRequest.onBeforeSendHeaders(pageFilter, (details, callback) => {
+    const headers = { ...(details.requestHeaders || {}) };
+    headers["Sec-GPC"] = "1";
+    const target = siteOrigin(details.url);
+    const refererKey = Object.keys(headers).find((key) => key.toLowerCase() === "referer");
+    const from = siteOrigin(refererKey ? headers[refererKey] : details.referrer)
+      || ((details.resourceType === "image" || details.resourceType === "media") ? topOrigin(details) : "");
+    if (target && from && target !== from) headers[refererKey || "Referer"] = `${from}/`;
+    if (thirdPartyRequest(details)) {
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === "cookie") delete headers[key];
+      }
+    }
+    callback({ requestHeaders: headers });
+  });
+  guest.webRequest.onHeadersReceived(pageFilter, (details, callback) => {
+    const headers = { ...(details.responseHeaders || {}) };
+    if (thirdPartyRequest(details)) {
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === "set-cookie") delete headers[key];
+      }
+    }
+    callback({ responseHeaders: headers });
   });
   guest.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
     if (contentBlocker && requestBlocked(details.url)) callback({ cancel: true });
