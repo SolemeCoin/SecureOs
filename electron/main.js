@@ -66,9 +66,9 @@ function installMenu() {
         label: "View",
         submenu: [
           { label: "Notes", click: () => sendMenu("show-notes") },
-          { label: "Files", enabled: signedIn, click: () => sendMenu("show-files") },
-          { label: "Messages", enabled: signedIn, click: () => sendMenu("show-messages") },
-          { label: "Browser", enabled: signedIn, click: () => sendMenu("show-browser") },
+          { label: "Files", visible: signedIn, click: () => sendMenu("show-files") },
+          { label: "Messages", visible: signedIn, click: () => sendMenu("show-messages") },
+          { label: "Browser", visible: signedIn, click: () => sendMenu("show-browser") },
         ],
       },
       {
