@@ -2044,7 +2044,7 @@ async function importBackup(replace) {
         return;
       }
       openNotes();
-      toastMessage("Backup imported. Sign in from the File menu with the same password.");
+      toastMessage("Backup imported.");
     } catch (error) {
       clearBusy();
       toastMessage(error.message || "Import failed.");
@@ -2458,6 +2458,9 @@ function wire() {
   });
   window.hushDesktop?.onNotice?.((text) => toastMessage(text));
   window.hushDesktop?.onLibraryDownload?.((payload) => void importLibraryDownload(payload));
+  $("note-brand")?.addEventListener("dblclick", () => {
+    if (!state.mediaKey && !state.critical) openSignIn();
+  });
   $("note-new").addEventListener("click", createNote);
   $("note-search")?.addEventListener("input", (event) => {
     noteQuery = event.target.value || "";
