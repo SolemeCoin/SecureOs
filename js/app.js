@@ -334,13 +334,14 @@ function renderNotes() {
     button.type = "button";
     button.className = "note-item";
     button.classList.toggle("on", note.id === noteId);
+    button.classList.toggle("is-pinned", Boolean(note.pin));
     const title = document.createElement("strong");
     title.textContent = noteLabel(note);
     const preview = document.createElement("span");
     preview.className = "note-preview";
     preview.textContent = notePreview(note);
     const when = document.createElement("small");
-    when.textContent = note.pin ? `Pinned · ${noteWhen(note.updated)}` : noteWhen(note.updated);
+    when.textContent = noteWhen(note.updated);
     button.append(title, preview, when);
     button.addEventListener("click", () => selectNote(note.id));
     list.append(button);
@@ -352,13 +353,14 @@ function renderNotes() {
   if (body && document.activeElement !== body) body.value = current ? current.body : "";
   const pin = $("note-pin");
   if (pin) {
-    pin.textContent = current?.pin ? "Pinned" : "Pin";
     pin.classList.toggle("on", Boolean(current?.pin));
+    pin.setAttribute("aria-pressed", current?.pin ? "true" : "false");
+    pin.setAttribute("aria-label", current?.pin ? "Unpin" : "Pin");
   }
   const count = $("note-count");
   if (count) count.textContent = noteStats(body ? body.value : current?.body || "");
   const when = $("note-when");
-  if (when) when.textContent = current ? `Edited ${noteWhen(current.updated)}` : "";
+  if (when) when.textContent = current ? noteWhen(current.updated) : "";
 }
 
 function selectNote(id) {

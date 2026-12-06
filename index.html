@@ -94,29 +94,42 @@
     <aside class="note-rail">
       <div class="note-rail-head">
         <div class="note-brand">Notes<span id="note-wait" class="note-wait" hidden></span></div>
-        <button id="note-new" type="button" aria-label="New note">+</button>
+        <button id="note-new" type="button" aria-label="New note">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+        </button>
       </div>
-      <input id="note-search" type="search" placeholder="Search notes" autocomplete="off" aria-label="Search notes">
+      <label class="note-search">
+        <input id="note-search" type="search" placeholder="Search" autocomplete="off" aria-label="Search">
+      </label>
       <div id="note-list" class="note-list"></div>
     </aside>
     <section class="note-main">
-      <div id="note-tools" class="note-tools">
-        <button class="note-tool" type="button" data-mark="h">Heading</button>
-        <button class="note-tool" type="button" data-mark="b">Bold</button>
-        <button class="note-tool" type="button" data-mark="i">Italic</button>
-        <button class="note-tool" type="button" data-mark="list">List</button>
-        <button class="note-tool" type="button" data-mark="check">Check</button>
-        <span class="note-tool-gap"></span>
-        <button id="note-pin" class="note-tool" type="button">Pin</button>
-        <button id="note-copy" class="note-tool" type="button">Duplicate</button>
-        <button id="note-delete" class="note-tool" type="button">Delete</button>
+      <div class="note-sheet">
+        <div id="note-tools" class="note-tools">
+          <button class="note-tool" type="button" data-mark="h" aria-label="Heading"><span>H</span></button>
+          <button class="note-tool" type="button" data-mark="b" aria-label="Bold"><span>B</span></button>
+          <button class="note-tool" type="button" data-mark="i" aria-label="Italic"><span>I</span></button>
+          <button class="note-tool" type="button" data-mark="list" aria-label="List">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4 7h.01M4 12h.01M4 17h.01"></path></svg>
+          </button>
+          <button class="note-tool" type="button" data-mark="check" aria-label="Checklist">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"></rect><path d="M8 12l2.5 2.5L16 9"></path></svg>
+          </button>
+          <span class="note-tool-gap"></span>
+          <button id="note-pin" class="note-tool" type="button" aria-label="Pin" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v1H7v-1l3-3zM12 14v6"></path></svg>
+          </button>
+          <button id="note-copy" class="note-tool" type="button" aria-label="Duplicate">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"></rect><path d="M5 15V5h10"></path></svg>
+          </button>
+          <button id="note-delete" class="note-tool" type="button" aria-label="Delete">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2M8 7l1 12h6l1-12"></path></svg>
+          </button>
+        </div>
+        <input id="note-title" type="text" placeholder="Title" autocomplete="off" spellcheck="true">
+        <p class="note-meta"><span id="note-count"></span><span id="note-when"></span></p>
+        <textarea id="note-body" placeholder="Start writing" spellcheck="true"></textarea>
       </div>
-      <input id="note-title" type="text" placeholder="Title" autocomplete="off" spellcheck="true">
-      <textarea id="note-body" placeholder="Start writing…" spellcheck="true"></textarea>
-      <footer class="note-meta">
-        <span id="note-count"></span>
-        <span id="note-when"></span>
-      </footer>
     </section>
   </div>
 
