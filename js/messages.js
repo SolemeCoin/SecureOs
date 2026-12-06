@@ -275,12 +275,7 @@ function render() {
   if (!list) return;
   list.replaceChildren();
   const ids = people();
-  if (!ids.length) {
-    const empty = document.createElement("p");
-    empty.className = "msg-empty";
-    empty.textContent = "Add someone’s key to start a conversation.";
-    list.append(empty);
-  }
+  if (!ids.length) list.append(emptyNote("No chats yet", "Add someone’s key to start a conversation."));
   for (const userId of ids) {
     const button = document.createElement("button");
     button.type = "button";
@@ -288,15 +283,20 @@ function render() {
     button.classList.toggle("on", userId === activeUser);
     const avatar = document.createElement("span");
     avatar.className = "msg-avatar";
+    avatar.classList.toggle("is-online", online.has(userId));
     avatar.textContent = avatarLetter(userId);
-    avatar.style.background = `hsl(${avatarHue(userId)} 24% 28%)`;
+    avatar.style.background = `hsl(${avatarHue(userId)} 42% 32%)`;
     const name = document.createElement("strong");
     name.textContent = contactName(userId);
     const detail = document.createElement("small");
     const last = threads[userId]?.[threads[userId].length - 1];
-    const state = online.has(userId) ? "Online" : "Offline";
-    detail.textContent = last ? previewText(last) : state;
-    button.append(avatar, name, detail);
+    detail.textContent = last ? previewText(last) : (online.has(userId) ? "Online" : "Offline");
+    const time = document.createElement("time");
+    if (last) {
+      time.dateTime = new Date(last.at).toISOString();
+      time.textContent = listWhen(last.at);
+    }
+    button.append(avatar, name, detail, time);
     button.addEventListener("click", () => {
       activeUser = userId;
       render();
@@ -318,17 +318,17 @@ function render() {
     if (rename) rename.hidden = true;
     if (keyline) keyline.textContent = "";
     if (avatar) avatar.hidden = true;
-    if (presence) presence.textContent = keyError
-      ? keyError
-      : networkProblem
-        ? "The introduction network is unavailable. Messages stay on this computer until it is back."
-        : "Pick a conversation, or add someone with their key.";
+    if (presence) {
+      presence.classList.remove("is-online");
+      presence.textContent = keyError
+        ? keyError
+        : networkProblem
+          ? "The introduction network is unavailable. Messages stay on this computer until it is back."
+          : "Choose a conversation";
+    }
     if (log) {
       log.replaceChildren();
-      const empty = document.createElement("p");
-      empty.className = "msg-empty";
-      empty.textContent = "Messages are encrypted between the two apps.";
-      log.append(empty);
+      log.append(emptyNote("Private messages", "They stay on this computer until the other app is open."));
     }
     if (remove) remove.hidden = true;
     if (saveContact) saveContact.hidden = true;
@@ -343,10 +343,13 @@ function render() {
   if (avatar) {
     avatar.hidden = false;
     avatar.textContent = avatarLetter(activeUser);
-    avatar.style.background = `hsl(${avatarHue(activeUser)} 24% 28%)`;
+    avatar.classList.toggle("is-online", online.has(activeUser));
+    avatar.style.background = `hsl(${avatarHue(activeUser)} 42% 32%)`;
   }
   if (presence) {
-    const where = online.has(activeUser) ? "Online" : "Not online";
+    const here = online.has(activeUser);
+    presence.classList.toggle("is-online", here);
+    const where = here ? "Online" : "Offline";
     presence.textContent = isContact(activeUser) ? where : `${where}. Add them as a contact to reply.`;
   }
   if (remove) remove.hidden = !isContact(activeUser);
@@ -355,34 +358,54 @@ function render() {
   fillVanish(activeUser);
   if (compose) compose.hidden = !isContact(activeUser);
   const voice = $("msg-voice");
-  if (voice) voice.textContent = recorder ? "Send voice" : "Voice";
+  if (voice) {
+    voice.classList.toggle("is-recording", Boolean(recorder));
+    const voiceLabel = voice.querySelector("span");
+    if (voiceLabel) voiceLabel.textContent = recorder ? "Send" : "Voice";
+    voice.setAttribute("aria-label", recorder ? "Send voice message" : "Voice message");
+  }
   if ($("msg-recording")) $("msg-recording").hidden = !recorder;
   if ($("msg-voice-cancel")) $("msg-voice-cancel").hidden = !recorder;
   if (!log) return;
   log.replaceChildren();
   const messages = threads[activeUser] || [];
   if (!messages.length) {
-    const empty = document.createElement("p");
-    empty.className = "msg-empty";
-    empty.textContent = isContact(activeUser)
-      ? "No messages yet."
-      : "This key wrote to you. Add it as a contact to reply.";
-    log.append(empty);
+    log.append(emptyNote(
+      "Nothing here yet",
+      isContact(activeUser)
+        ? "Send a note, a photo, a video, or a voice message."
+        : "This key wrote to you. Add it as a contact to reply."
+    ));
   }
   const mediaNodes = [];
-  for (const item of messages) {
+  let lastDay = "";
+  messages.forEach((item, index) => {
+    const day = new Date(item.at).toDateString();
+    if (day !== lastDay) {
+      const sep = document.createElement("div");
+      sep.className = "msg-day";
+      sep.textContent = dayLabel(item.at);
+      log.append(sep);
+      lastDay = day;
+    }
+    const next = messages[index + 1];
+    const continued = next
+      && next.from === item.from
+      && next.at - item.at < 120000
+      && new Date(next.at).toDateString() === day;
     const row = document.createElement("div");
     row.className = item.from === "me" ? "msg-bubble mine" : "msg-bubble";
+    if (continued) row.classList.add("continued");
     const holder = appendMessageBody(row, item);
     const meta = document.createElement("small");
-    const when = new Date(item.at).toLocaleString();
-    const waiting = item.from === "me" && item.status === "waiting" ? " · Waiting" : "";
-    const expiry = item.expireAt ? ` · Until ${new Date(item.expireAt).toLocaleString()}` : "";
-    meta.textContent = `${when}${waiting}${expiry}`;
+    const bits = [shortWhen(item.at)];
+    if (item.from === "me" && item.status === "waiting") bits.push("Waiting");
+    if (item.expireAt) bits.push(`until ${listWhen(item.expireAt)}`);
+    meta.textContent = bits.join(" · ");
     row.append(meta);
     log.append(row);
     if (holder) mediaNodes.push({ holder, item });
-  }
+  });
   for (const entry of mediaNodes) void mountFile(entry.holder, entry.item);
   log.scrollTop = log.scrollHeight;
 }
@@ -410,6 +433,45 @@ function readVanishForm() {
   return clampVanish(count * unit * 1000);
 }
 
+function shortWhen(at) {
+  return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function listWhen(at) {
+  const date = new Date(at);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return shortWhen(at);
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  const options = { month: "short", day: "numeric" };
+  if (date.getFullYear() !== now.getFullYear()) options.year = "numeric";
+  return date.toLocaleDateString([], options);
+}
+
+function dayLabel(at) {
+  const date = new Date(at);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return "Today";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  const options = { weekday: "short", month: "short", day: "numeric" };
+  if (date.getFullYear() !== now.getFullYear()) options.year = "numeric";
+  return date.toLocaleDateString([], options);
+}
+
+function emptyNote(title, body) {
+  const wrap = document.createElement("div");
+  wrap.className = "msg-empty";
+  const heading = document.createElement("strong");
+  heading.textContent = title;
+  const copy = document.createElement("span");
+  copy.textContent = body;
+  wrap.append(heading, copy);
+  return wrap;
+}
+
 function previewText(item) {
   if (item.text && item.text.trim()) return item.text;
   if (item.media === "audio") return "Voice message";
@@ -427,9 +489,11 @@ function appendMessageBody(row, item) {
   if (!item.media || !item.fileId) return null;
   const holder = document.createElement("div");
   holder.className = "msg-file";
-  const label = document.createElement("p");
-  label.textContent = previewText({ media: item.media });
-  holder.append(label);
+  if (item.media === "audio") {
+    const label = document.createElement("p");
+    label.textContent = "Voice message";
+    holder.append(label);
+  }
   row.append(holder);
   return holder;
 }

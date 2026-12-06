@@ -235,7 +235,10 @@
     <div id="messages-view" hidden>
       <aside class="msg-side">
         <div class="msg-side-head">
-          <strong>Messages</strong>
+          <div>
+            <strong>Messages</strong>
+            <p>Encrypted between the two apps</p>
+          </div>
           <button id="msg-add-toggle" class="msg-chip" type="button">Add</button>
         </div>
         <form id="msg-add" class="msg-add" hidden>
@@ -262,8 +265,8 @@
               <form id="msg-rename" class="msg-rename">
                 <input id="msg-rename-input" type="text" placeholder="Name this key" maxlength="40" autocomplete="off" aria-label="Name">
               </form>
-              <p id="msg-keyline"></p>
               <p id="msg-presence"></p>
+              <p id="msg-keyline"></p>
             </div>
           </div>
           <div class="msg-head-actions">
@@ -286,12 +289,15 @@
         </form>
         <div id="msg-log" class="msg-log"></div>
         <form id="msg-compose" class="msg-compose">
-          <div class="msg-compose-tools">
-            <button id="msg-voice" class="msg-chip" type="button">Voice</button>
-            <button id="msg-voice-cancel" class="msg-chip" type="button" hidden>Cancel</button>
-            <button id="msg-attach" class="msg-chip" type="button">Photo or video</button>
-            <span id="msg-recording" hidden>Recording</span>
-          </div>
+          <span id="msg-recording" hidden>Recording</span>
+          <button id="msg-voice" class="msg-icon" type="button" aria-label="Voice message">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M6 11a6 6 0 0 0 12 0M12 17v3"></path></svg>
+            <span>Voice</span>
+          </button>
+          <button id="msg-voice-cancel" class="msg-chip" type="button" hidden>Cancel</button>
+          <button id="msg-attach" class="msg-icon" type="button" aria-label="Photo or video">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 16l5-4 4 3 3-2 6 5"></path></svg>
+          </button>
           <textarea id="msg-body" rows="1" placeholder="Write a message" maxlength="4000"></textarea>
           <button class="primary" type="submit">Send</button>
         </form>
