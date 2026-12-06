@@ -138,6 +138,18 @@ contextBridge.exposeInMainWorld("hushDesktop", {
   forgetSite(pageUrl) {
     return ipcRenderer.invoke("forget-site", pageUrl);
   },
+  setSitePermissions(list) {
+    return ipcRenderer.invoke("set-site-permissions", Array.isArray(list) ? list : []);
+  },
+  clearSitePermissions(pageUrl) {
+    return ipcRenderer.invoke("clear-site-permissions", pageUrl);
+  },
+  onSitePermission(callback) {
+    if (typeof callback !== "function") return () => {};
+    const listener = (_event, item) => callback(item);
+    ipcRenderer.on("site-permission", listener);
+    return () => ipcRenderer.removeListener("site-permission", listener);
+  },
   toggleFullScreen() {
     return ipcRenderer.invoke("toggle-full-screen");
   },

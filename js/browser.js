@@ -51,6 +51,7 @@ const browserData = {
   history: [],
   rememberHistory: true,
   blockContent: true,
+  permissions: [],
 };
 let persistBrowser = () => {};
 
@@ -92,12 +93,35 @@ export function setBrowserPersist(save) {
   persistBrowser = typeof save === "function" ? save : () => {};
 }
 
+function cleanPermissions(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of value) {
+    let origin = "";
+    try {
+      const url = new URL(String(item?.origin || ""));
+      if (url.protocol === "https:" || url.protocol === "http:") origin = url.origin;
+    } catch {
+      origin = "";
+    }
+    const permission = typeof item?.permission === "string" ? item.permission : "";
+    const key = `${origin}\n${permission}`;
+    if (!origin || !permission || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ origin, permission, allow: item.allow === true });
+    if (out.length >= 400) break;
+  }
+  return out;
+}
+
 export function exportBrowserState() {
   return {
     bookmarks: browserData.bookmarks,
     history: browserData.history,
     rememberHistory: browserData.rememberHistory !== false,
     blockContent: browserData.blockContent !== false,
+    permissions: cleanPermissions(browserData.permissions),
   };
 }
 
@@ -122,6 +146,8 @@ export function importBrowserState(data) {
   browserData.history = Array.isArray(data?.history) ? data.history.slice(0, 400) : [];
   browserData.rememberHistory = data?.rememberHistory !== false;
   browserData.blockContent = data?.blockContent !== false;
+  browserData.permissions = cleanPermissions(data?.permissions);
+  void window.hushDesktop?.setSitePermissions?.(browserData.permissions);
   if (!$("bookmark-bar")) return;
   renderBookmarkBar();
   renderBookmarkTiles();
@@ -410,6 +436,17 @@ async function forgetCurrentSite() {
     return;
   }
   const cleared = await window.hushDesktop.forgetSite?.(url);
+  let origin = "";
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    origin = "";
+  }
+  if (origin) {
+    browserData.permissions = browserData.permissions.filter((item) => item.origin !== origin);
+    persistBrowser();
+    await window.hushDesktop.clearSitePermissions?.(url);
+  }
   if (!cleared) {
     toast("Could not clear data for this site.");
     return;
@@ -1248,6 +1285,15 @@ export function wireBrowser(notify, addImage, allowSave) {
   }
   wired = true;
   toast = notify;
+  window.hushDesktop.onSitePermission?.((item) => {
+    const [next] = cleanPermissions([item]);
+    if (!next) return;
+    browserData.permissions = browserData.permissions.filter(
+      (row) => !(row.origin === next.origin && row.permission === next.permission)
+    );
+    browserData.permissions.push(next);
+    persistBrowser();
+  });
   if (typeof addImage === "function") deliverImage = addImage;
   if (typeof allowSave === "function") canSaveFile = allowSave;
 

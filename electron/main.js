@@ -294,32 +294,120 @@ function serveApp(request) {
   return net.fetch(pathToFileURL(filePath).toString());
 }
 
+const QUIET_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen", "speaker-selection"]);
+const ASK_PERMISSIONS = new Set([
+  "media",
+  "geolocation",
+  "notifications",
+  "display-capture",
+  "clipboard-read",
+  "idle-detection",
+  "midi",
+  "window-management",
+  "mediaKeySystem",
+  "pointerLock",
+  "keyboardLock",
+]);
+const permissionChoices = new Map();
+
+function siteOrigin(value) {
+  try {
+    const url = new URL(String(value || ""));
+    if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+    return url.origin;
+  } catch {
+    return "";
+  }
+}
+
+function permissionKey(origin, permission) {
+  return `${origin}\n${permission}`;
+}
+
+function permissionLabel(permission, details) {
+  if (permission === "media") {
+    const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : [];
+    const camera = types.includes("video");
+    const mic = types.includes("audio");
+    if (camera && mic) return "the camera and microphone";
+    if (camera) return "the camera";
+    if (mic) return "the microphone";
+    return "the camera or microphone";
+  }
+  const labels = {
+    geolocation: "your location",
+    notifications: "to show notifications",
+    "display-capture": "to share your screen",
+    "clipboard-read": "to read the clipboard",
+    "idle-detection": "to see if you are at the computer",
+    midi: "MIDI devices",
+    "window-management": "to see other windows",
+    mediaKeySystem: "to play protected video",
+    pointerLock: "to lock the pointer",
+    keyboardLock: "to lock the keyboard",
+  };
+  return labels[permission] || "extra access";
+}
+
+function rememberPermission(origin, permission, allow) {
+  permissionChoices.set(permissionKey(origin, permission), allow === true);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("site-permission", { origin, permission, allow: allow === true });
+}
+
 function configureGuestBrowser() {
   const guest = session.fromPartition("persist:hush-browser");
   fs.mkdirSync(browserSeal.downloadsDir(), { recursive: true });
   guest.setDownloadPath(browserSeal.downloadsDir());
   guest.setUserAgent(app.userAgentFallback);
-  const allowedPermissions = new Set([
-    "clipboard-read",
-    "clipboard-sanitized-write",
-    "display-capture",
-    "fullscreen",
-    "geolocation",
-    "idle-detection",
-    "media",
-    "mediaKeySystem",
-    "midi",
-    "notifications",
-    "pointerLock",
-    "keyboardLock",
-    "speaker-selection",
-    "storage-access",
-    "top-level-storage-access",
-    "window-management",
-  ]);
-  guest.setPermissionCheckHandler((_contents, permission) => allowedPermissions.has(permission));
-  guest.setPermissionRequestHandler((_contents, permission, callback) => {
-    callback(allowedPermissions.has(permission));
+  guest.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+    if (QUIET_PERMISSIONS.has(permission)) return true;
+    if (!ASK_PERMISSIONS.has(permission)) return false;
+    const origin = siteOrigin(requestingOrigin || details?.securityOrigin || details?.requestingUrl || "");
+    if (!origin) return false;
+    return permissionChoices.get(permissionKey(origin, permission)) === true;
+  });
+  guest.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    if (QUIET_PERMISSIONS.has(permission)) {
+      callback(true);
+      return;
+    }
+    if (!ASK_PERMISSIONS.has(permission)) {
+      callback(false);
+      return;
+    }
+    const origin = siteOrigin(details?.requestingUrl || details?.securityOrigin || "");
+    if (!origin) {
+      callback(false);
+      return;
+    }
+    const known = permissionChoices.get(permissionKey(origin, permission));
+    if (known === true || known === false) {
+      callback(known);
+      return;
+    }
+    let host = origin;
+    try {
+      host = new URL(origin).host;
+    } catch {
+      /* The origin string is enough. */
+    }
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    dialog.showMessageBox(parent, {
+      type: "question",
+      title: "Notes",
+      message: `${host} wants ${permissionLabel(permission, details)}.`,
+      buttons: ["Block", "Allow"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    }).then((result) => {
+      const allow = result.response === 1;
+      rememberPermission(origin, permission, allow);
+      callback(allow);
+    }).catch(() => {
+      callback(false);
+    });
   });
   guest.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
     if (contentBlocker && requestBlocked(details.url)) callback({ cancel: true });
@@ -399,6 +487,29 @@ function forgetLibraryDownload(contentsId) {
   else expectedLibrary.set(id, count - 1);
   return count > 0;
 }
+
+ipcMain.handle("set-site-permissions", (event, list) => {
+  if (!fromApp(event)) return false;
+  permissionChoices.clear();
+  if (!Array.isArray(list)) return true;
+  for (const item of list.slice(0, 400)) {
+    const origin = siteOrigin(item && item.origin);
+    const permission = item && typeof item.permission === "string" ? item.permission : "";
+    if (!origin || !ASK_PERMISSIONS.has(permission)) continue;
+    permissionChoices.set(permissionKey(origin, permission), item.allow === true);
+  }
+  return true;
+});
+
+ipcMain.handle("clear-site-permissions", (event, pageUrl) => {
+  if (!fromApp(event)) return false;
+  const origin = siteOrigin(pageUrl);
+  if (!origin) return false;
+  for (const key of [...permissionChoices.keys()]) {
+    if (key.startsWith(`${origin}\n`)) permissionChoices.delete(key);
+  }
+  return true;
+});
 
 ipcMain.handle("expect-library-download", (_event, contentsId) => rememberLibraryDownload(contentsId));
 ipcMain.handle("cancel-library-download", (_event, contentsId) => forgetLibraryDownload(contentsId));
