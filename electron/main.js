@@ -342,6 +342,28 @@ function thirdPartyRequest(details) {
   return Boolean(target && page && target !== page);
 }
 
+const DEVICE_HINTS = new Set([
+  "sec-ch-ua-full-version",
+  "sec-ch-ua-full-version-list",
+  "sec-ch-ua-arch",
+  "sec-ch-ua-bitness",
+  "sec-ch-ua-model",
+  "sec-ch-ua-platform-version",
+  "sec-ch-ua-wow64",
+  "sec-ch-ua-form-factors",
+  "device-memory",
+  "downlink",
+  "ect",
+  "rtt",
+  "sec-ch-dpr",
+  "sec-ch-width",
+  "sec-ch-viewport-width",
+  "sec-ch-viewport-height",
+  "sec-ch-prefers-color-scheme",
+  "sec-ch-prefers-reduced-motion",
+  "sec-ch-prefers-reduced-transparency",
+]);
+
 const TRACKING_PARAMS = new Set([
   "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "twclid", "ttclid",
   "igshid", "igsh", "mc_eid", "mkt_tok", "_hsenc", "_hsmi", "yclid", "ofbclid",
@@ -456,6 +478,9 @@ function configureGuestBrowser() {
   guest.webRequest.onBeforeSendHeaders(pageFilter, (details, callback) => {
     const headers = { ...(details.requestHeaders || {}) };
     headers["Sec-GPC"] = "1";
+    for (const key of Object.keys(headers)) {
+      if (DEVICE_HINTS.has(key.toLowerCase())) delete headers[key];
+    }
     const target = siteOrigin(details.url);
     const refererKey = Object.keys(headers).find((key) => key.toLowerCase() === "referer");
     const from = siteOrigin(refererKey ? headers[refererKey] : details.referrer)
@@ -473,6 +498,10 @@ function configureGuestBrowser() {
   });
   guest.webRequest.onHeadersReceived(pageFilter, (details, callback) => {
     const headers = { ...(details.responseHeaders || {}) };
+    for (const key of Object.keys(headers)) {
+      const name = key.toLowerCase();
+      if (name === "accept-ch" || name === "critical-ch" || name === "accept-ch-lifetime") delete headers[key];
+    }
     if (thirdPartyRequest(details)) {
       const keepMediaValidators = details.resourceType === "media";
       for (const key of Object.keys(headers)) {
