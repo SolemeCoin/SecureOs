@@ -698,16 +698,38 @@ function receiveMail(userId, payload) {
   acceptMessage(userId, payload);
 }
 
-async function sendControl(userId, payload) {
-  const direct = rooms.find((room) => room.id === userId);
-  const home = rooms.find((room) => room.id === selfId);
-  const entry = direct || home;
-  if (!entry || !online.has(userId)) return;
-  try {
-    await entry.mail.send(payload, { target: userId });
-  } catch {
-    /* A later message still carries the timer. */
+function deliveryRooms(userId) {
+  const open = [];
+  for (const entry of rooms) {
+    let users = {};
+    try {
+      users = entry.room.getUsers() || {};
+    } catch {
+      users = {};
+    }
+    if (users[userId]) open.push(entry);
   }
+  open.sort((a, b) => Number(b.id === userId) - Number(a.id === userId) || Number(b.id === selfId) - Number(a.id === selfId));
+  return open;
+}
+
+async function sendMail(userId, payload, timeoutMs) {
+  const targets = deliveryRooms(userId);
+  if (!targets.length) return false;
+  for (const entry of targets) {
+    try {
+      await entry.mail.send(payload, { target: userId, signal: AbortSignal.timeout(timeoutMs) });
+      return true;
+    } catch {
+      /* This room can see them while another room cannot. */
+    }
+  }
+  return false;
+}
+
+async function sendControl(userId, payload) {
+  if (!online.has(userId) && !deliveryRooms(userId).length) return;
+  await sendMail(userId, payload, 8000);
 }
 
 function markFileSent(userId, id) {
@@ -837,6 +859,24 @@ function refreshOnline() {
   online = next;
 }
 
+let retryTimer = 0;
+
+function scheduleRetry() {
+  if (retryTimer) return;
+  retryTimer = window.setTimeout(() => {
+    retryTimer = 0;
+    refreshOnline();
+    let again = false;
+    for (const userId of online) {
+      const waiting = (threads[userId] || []).some((item) => item.from === "me" && item.status === "waiting");
+      if (!waiting) continue;
+      again = true;
+      void flush(userId);
+    }
+    if (again) scheduleRetry();
+  }, 2500);
+}
+
 function queueDeliver(userId, item) {
   const run = sendChain.then(() => deliver(userId, item), () => deliver(userId, item));
   sendChain = run.then(() => {}, () => {});
@@ -844,14 +884,13 @@ function queueDeliver(userId, item) {
 }
 
 async function deliver(userId, item) {
-  const entry = rooms.find((room) => room.id === userId);
-  if (!entry || !online.has(userId)) return false;
+  if (!deliveryRooms(userId).length) return false;
   try {
     if (item.media && item.fileId) {
       if (Date.now() - (handedAt.get(item.id) || 0) < 20000) return true;
       const bytes = toBytes(await window.hushDesktop?.readMessageFile(item.fileId));
       if (!bytes || !bytes.byteLength) return false;
-      await entry.mail.send(encodeFilePayload({
+      const sent = await sendMail(userId, encodeFilePayload({
         id: item.id,
         media: item.media,
         mime: item.mime,
@@ -859,17 +898,27 @@ async function deliver(userId, item) {
         at: item.at,
         expireAt: item.expireAt || undefined,
         vanishMs: vanish[userId] || undefined,
-      }, bytes), { target: userId });
+      }, bytes), 60000);
+      if (!sent) {
+        item.status = "waiting";
+        scheduleRetry();
+        return false;
+      }
       handedAt.set(item.id, Date.now());
+      scheduleRetry();
       return true;
-    } else {
-      await entry.mail.send({
-        id: item.id,
-        text: item.text,
-        at: item.at,
-        expireAt: item.expireAt || undefined,
-        vanishMs: vanish[userId] || undefined,
-      }, { target: userId });
+    }
+    const sent = await sendMail(userId, {
+      id: item.id,
+      text: item.text,
+      at: item.at,
+      expireAt: item.expireAt || undefined,
+      vanishMs: vanish[userId] || undefined,
+    }, 8000);
+    if (!sent) {
+      item.status = "waiting";
+      scheduleRetry();
+      return false;
     }
     item.status = "sent";
     remember();
@@ -877,6 +926,7 @@ async function deliver(userId, item) {
     return true;
   } catch {
     item.status = "waiting";
+    scheduleRetry();
     return false;
   }
 }
@@ -892,6 +942,8 @@ async function leaveRooms() {
   const current = rooms;
   rooms = [];
   online.clear();
+  clearTimeout(retryTimer);
+  retryTimer = 0;
   await Promise.all(current.map((entry) => entry.room.leave().catch(() => {})));
 }
 
