@@ -299,40 +299,62 @@
   </div>
 
   <div id="settings" class="modal" hidden>
-    <form class="modal-card wide" id="settings-form">
-      <div class="row spread">
-        <h2>Settings</h2>
-        <button id="settings-close" class="ghost" type="button">Close</button>
-      </div>
-      <label>Lock after inactivity
-        <select id="set-idle">
-          <option value="1">1 minute</option>
-          <option value="5">5 minutes</option>
-          <option value="10">10 minutes</option>
-          <option value="30">30 minutes</option>
-          <option value="0">Never</option>
-        </select>
-      </label>
-      <label class="check">
-        <input id="set-hide" type="checkbox">
-        <span>Lock when I leave this window</span>
-      </label>
-      <div class="msg-own">
-        <span>Your key</span>
-        <code id="msg-self">Creating a key…</code>
-        <div class="stack">
-          <button id="msg-copy" class="ghost" type="button">Copy key</button>
-          <button id="msg-clear-all" class="danger" type="button">Clear all chats</button>
-          <button id="msg-reset" class="danger" type="button">New key</button>
+    <form class="modal-card settings-card" id="settings-form">
+      <header class="settings-head">
+        <div>
+          <p class="kicker">Notes</p>
+          <h2>Settings</h2>
         </div>
-      </div>
-      <div class="stack">
-        <button id="change-password" class="ghost" type="button">Change password</button>
-        <button id="export-backup" class="ghost" type="button">Export encrypted backup</button>
-        <button id="import-backup" class="ghost" type="button">Import backup and replace files</button>
-        <button id="destroy-library" class="danger" type="button">Erase everything</button>
-      </div>
-      <details>
+        <button id="settings-close" class="settings-close" type="button" aria-label="Close">×</button>
+      </header>
+      <section class="settings-group">
+        <h3>Lock</h3>
+        <label class="settings-row">
+          <span>
+            <strong>After inactivity</strong>
+            <small>Locks when you step away</small>
+          </span>
+          <select id="set-idle">
+            <option value="1">1 minute</option>
+            <option value="5">5 minutes</option>
+            <option value="10">10 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="0">Never</option>
+          </select>
+        </label>
+        <label class="settings-row">
+          <span>
+            <strong>When I leave this window</strong>
+            <small>Locks as soon as the window is hidden</small>
+          </span>
+          <span class="settings-switch">
+            <input id="set-hide" type="checkbox">
+            <i></i>
+          </span>
+        </label>
+      </section>
+      <section class="settings-group">
+        <h3>Messages</h3>
+        <div class="msg-own">
+          <span>Your key</span>
+          <code id="msg-self">Creating a key…</code>
+          <div class="settings-actions">
+            <button id="msg-copy" class="ghost" type="button">Copy key</button>
+            <button id="msg-clear-all" class="danger" type="button">Clear all chats</button>
+            <button id="msg-reset" class="danger" type="button">New key</button>
+          </div>
+        </div>
+      </section>
+      <section class="settings-group">
+        <h3>Files</h3>
+        <div class="settings-actions">
+          <button id="change-password" class="ghost" type="button">Change password</button>
+          <button id="export-backup" class="ghost" type="button">Export backup</button>
+          <button id="import-backup" class="ghost" type="button">Import backup</button>
+        </div>
+        <button id="destroy-library" class="danger settings-erase" type="button">Erase everything</button>
+      </section>
+      <details class="settings-about">
         <summary>What the encryption covers</summary>
         <p>Files, notes, and messages are encrypted before they are saved. The key is derived from your password and is not stored.</p>
         <p>A message is encrypted between this app and the person whose key you added. A public introduction service only helps the two apps find each other.</p>
