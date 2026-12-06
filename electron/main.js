@@ -687,6 +687,7 @@ ipcMain.handle("seal-browser", async (event, stateJson, options) => {
       return true;
     }
     if (opts.hidden) fs.writeFileSync(path.join(app.getPath("userData"), "start-hidden"), "1");
+    rememberWindow();
     app.relaunch();
     app.exit(0);
     return true;
@@ -699,6 +700,7 @@ ipcMain.handle("seal-browser", async (event, stateJson, options) => {
 
 ipcMain.handle("relaunch-app", (event) => {
   if (!fromApp(event)) return false;
+  rememberWindow();
   app.relaunch();
   app.exit(0);
   return true;
@@ -711,6 +713,7 @@ ipcMain.handle("wipe-browser", async (event) => {
     await releaseGuest();
     guestStarted = false;
     await browserSeal.wipeFiles();
+    rememberWindow();
     app.relaunch();
     app.exit(0);
     return true;
@@ -1214,10 +1217,63 @@ function lockNavigation(contents) {
   });
 }
 
+function windowStateFile() {
+  return path.join(app.getPath("userData"), "window-state.json");
+}
+
+function rememberWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const bounds = mainWindow.getNormalBounds();
+    fs.writeFileSync(windowStateFile(), JSON.stringify({
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      maximized: mainWindow.isMaximized(),
+      minimized: mainWindow.isMinimized(),
+      focused: mainWindow.isFocused(),
+    }));
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function takeWindowState() {
+  const file = windowStateFile();
+  if (!fs.existsSync(file)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.rmSync(file, { force: true });
+    const width = Number(data && data.width);
+    const height = Number(data && data.height);
+    const x = Number(data && data.x);
+    const y = Number(data && data.y);
+    if (![width, height, x, y].every((value) => Number.isFinite(value))) return null;
+    if (width < 320 || height < 240 || width > 16000 || height > 16000) return null;
+    return {
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.round(width),
+      height: Math.round(height),
+      maximized: data.maximized === true,
+      minimized: data.minimized === true,
+      focused: data.focused === true,
+    };
+  } catch (error) {
+    console.error(error);
+    try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+    return null;
+  }
+}
+
 function createWindow() {
+  const remembered = takeWindowState();
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 840,
+    width: remembered ? remembered.width : 1280,
+    height: remembered ? remembered.height : 840,
+    x: remembered ? remembered.x : undefined,
+    y: remembered ? remembered.y : undefined,
     minWidth: 960,
     minHeight: 640,
     show: false,
@@ -1247,11 +1303,19 @@ function createWindow() {
   const startHidden = fs.existsSync(hiddenFlag);
   if (startHidden) fs.rmSync(hiddenFlag, { force: true });
   mainWindow.once("ready-to-show", () => {
-    mainWindow.show();
-    if (startHidden) {
-      mainWindow.minimize();
+    const stayBack = Boolean(remembered && !remembered.focused);
+    if (stayBack) mainWindow.setFocusable(false);
+    if (stayBack) mainWindow.showInactive();
+    else mainWindow.show();
+    if (remembered && remembered.maximized) mainWindow.maximize();
+    if (startHidden || (remembered && remembered.minimized)) mainWindow.minimize();
+    if (stayBack) {
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setFocusable(true);
+      }, 200);
       return;
     }
+    if (startHidden || (remembered && remembered.minimized)) return;
     setTimeout(() => { void checkForUpdates(false); }, 1200);
   });
   mainWindow.on("close", () => closePopups());
