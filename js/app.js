@@ -165,7 +165,7 @@ function blankNote() {
 }
 
 function blankWelcome() {
-  return { id: crypto.randomUUID(), title: "Welcome", body: "Write something here.", updated: Date.now() };
+  return blankNote();
 }
 
 function noteIsPlaceholder(note) {
@@ -237,6 +237,11 @@ async function applySealedState(rawText) {
   const legacyNotes = readLegacyNotes();
   const legacyBrowser = legacyBrowserState();
   const sealedNotes = Array.isArray(data?.notes) ? data.notes.filter((note) => note && typeof note.id === "string") : [];
+  for (const note of sealedNotes) {
+    if (!noteIsPlaceholder(note)) continue;
+    if (note.title === "Welcome") note.title = "";
+    if (note.body === "Write something here.") note.body = "";
+  }
   const draft = notes.some((note) => !noteIsPlaceholder(note));
   if (sealedNotes.length) notes = sealedNotes;
   else if (!rawText && legacyNotes.length) notes = legacyNotes;
