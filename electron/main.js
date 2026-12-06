@@ -342,6 +342,31 @@ function thirdPartyRequest(details) {
   return Boolean(target && page && target !== page);
 }
 
+const TRACKING_PARAMS = new Set([
+  "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "twclid", "ttclid",
+  "igshid", "igsh", "mc_eid", "mkt_tok", "_hsenc", "_hsmi", "yclid", "ofbclid",
+  "vero_id", "vero_conv", "_kx", "li_fat_id", "epik", "srsltid",
+]);
+
+function cleanTrackingUrl(raw) {
+  let url;
+  try {
+    url = new URL(String(raw || ""));
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+  let changed = false;
+  for (const key of [...url.searchParams.keys()]) {
+    const name = key.toLowerCase();
+    if (name.startsWith("utm_") || TRACKING_PARAMS.has(name)) {
+      url.searchParams.delete(key);
+      changed = true;
+    }
+  }
+  return changed ? url.toString() : "";
+}
+
 function permissionLabel(permission, details) {
   if (permission === "media") {
     const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : [];
@@ -453,8 +478,22 @@ function configureGuestBrowser() {
     callback({ responseHeaders: headers });
   });
   guest.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
-    if (contentBlocker && requestBlocked(details.url)) callback({ cancel: true });
-    else callback({});
+    if (details.resourceType === "ping") {
+      callback({ cancel: true });
+      return;
+    }
+    if (contentBlocker && requestBlocked(details.url)) {
+      callback({ cancel: true });
+      return;
+    }
+    if ((details.resourceType === "mainFrame" || details.resourceType === "subFrame") && details.method === "GET") {
+      const cleaned = cleanTrackingUrl(details.url);
+      if (cleaned && cleaned !== details.url) {
+        callback({ redirectURL: cleaned });
+        return;
+      }
+    }
+    callback({});
   });
   guest.on("will-download", (_event, item, webContents) => {
     const contentsId = webContents && webContents.id;
