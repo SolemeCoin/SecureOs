@@ -247,15 +247,6 @@
           <button class="primary" type="submit">Add contact</button>
         </form>
         <div id="msg-contacts" class="msg-contacts"></div>
-        <div class="msg-own">
-          <span>Your key</span>
-          <code id="msg-self">Creating a key…</code>
-          <div class="msg-own-actions">
-            <button id="msg-copy" class="msg-chip" type="button">Copy</button>
-            <button id="msg-clear-all" class="msg-chip" type="button">Clear all chats</button>
-            <button id="msg-reset" class="msg-chip" type="button">New key</button>
-          </div>
-        </div>
       </aside>
       <section class="msg-main">
         <header class="msg-head">
@@ -326,6 +317,15 @@
         <input id="set-hide" type="checkbox">
         <span>Lock when I leave this window</span>
       </label>
+      <div class="msg-own">
+        <span>Your key</span>
+        <code id="msg-self">Creating a key…</code>
+        <div class="stack">
+          <button id="msg-copy" class="ghost" type="button">Copy key</button>
+          <button id="msg-clear-all" class="danger" type="button">Clear all chats</button>
+          <button id="msg-reset" class="danger" type="button">New key</button>
+        </div>
+      </div>
       <div class="stack">
         <button id="change-password" class="ghost" type="button">Change password</button>
         <button id="export-backup" class="ghost" type="button">Export encrypted backup</button>

@@ -683,7 +683,7 @@ input:focus, select:focus, button:focus-visible {
   border-right: 1px solid var(--line);
   background: #101418;
 }
-.msg-side-head, .msg-head, .msg-own-actions, .msg-head-actions {
+.msg-side-head, .msg-head, .msg-head-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -808,27 +808,30 @@ input:focus, select:focus, button:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.msg-person small, #msg-keyline, #msg-presence, .msg-own span, .msg-empty { color: var(--muted); }
-.msg-person small, #msg-keyline, #msg-presence, .msg-own span { margin: 0; font-size: 12px; }
+.msg-person small, #msg-keyline, #msg-presence, .msg-empty { color: var(--muted); }
+.msg-person small, #msg-keyline, #msg-presence { margin: 0; font-size: 12px; }
 #msg-presence.is-online { color: var(--ok); }
 #msg-keyline {
   font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 11px;
 }
 .msg-person.on { background: rgba(138, 164, 184, 0.14); }
-.msg-own {
+#settings .msg-own {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.03);
+  margin: 0 0 18px;
 }
-.msg-own-actions { flex-wrap: wrap; justify-content: flex-start; }
-.msg-own code {
+#settings .msg-own > span { color: var(--text); font-size: 14px; }
+#settings .msg-own code {
+  display: block;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #141218;
   font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 12px;
-  line-height: 1.35;
+  font-size: 13px;
+  line-height: 1.4;
   word-break: break-all;
   color: var(--text);
 }
