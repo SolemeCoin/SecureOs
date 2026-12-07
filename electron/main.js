@@ -871,6 +871,7 @@ function fromApp(event) {
 }
 
 let shareSourceId = "";
+let shareSourceAudio = false;
 let shareSourceTimer = 0;
 
 function shareSourceOk(id) {
@@ -891,12 +892,14 @@ ipcMain.handle("list-share-sources", async (event) => {
   });
 });
 
-ipcMain.handle("choose-share-source", (event, id) => {
+ipcMain.handle("choose-share-source", (event, id, audio) => {
   if (!fromApp(event) || !shareSourceOk(id)) return false;
   shareSourceId = id;
+  shareSourceAudio = audio === true;
   clearTimeout(shareSourceTimer);
   shareSourceTimer = setTimeout(() => {
     shareSourceId = "";
+    shareSourceAudio = false;
   }, 15000);
   return true;
 });
@@ -1786,7 +1789,9 @@ if (!singleInstance) {
     });
     session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
       const chosen = shareSourceId;
+      const withAudio = shareSourceAudio;
       shareSourceId = "";
+      shareSourceAudio = false;
       clearTimeout(shareSourceTimer);
       if (!chosen) {
         callback({});
@@ -1795,7 +1800,13 @@ if (!singleInstance) {
       try {
         const sources = await desktopCapturer.getSources({ types: ["screen", "window"] });
         const source = sources.find((item) => item.id === chosen);
-        callback(source ? { video: source } : {});
+        if (!source) {
+          callback({});
+          return;
+        }
+        const choice = { video: source };
+        if (withAudio) choice.audio = "loopback";
+        callback(choice);
       } catch {
         callback({});
       }

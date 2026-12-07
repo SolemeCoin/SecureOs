@@ -69,7 +69,7 @@ const desk = $("desk");
 const viewer = $("viewer");
 const modal = $("modal");
 const busy = $("busy");
-const toast = $("toast");
+const toasts = $("toasts");
 const grid = $("grid");
 const fileInput = $("file-input");
 
@@ -100,7 +100,6 @@ const state = {
   viewToken: 0,
   modalResolve: null,
   idleTimer: 0,
-  toastTimer: 0,
   chain: Promise.resolve(),
 };
 
@@ -619,13 +618,32 @@ function openNotes() {
   renderNotes();
 }
 
+function dismissToast(item) {
+  if (!item || item.dataset.closing === "1") return;
+  item.dataset.closing = "1";
+  clearTimeout(Number(item.dataset.timer) || 0);
+  item.classList.add("is-out");
+  window.setTimeout(() => item.remove(), 180);
+}
+
 function toastMessage(text) {
-  toast.textContent = text;
-  toast.hidden = false;
-  clearTimeout(state.toastTimer);
-  state.toastTimer = window.setTimeout(() => {
-    toast.hidden = true;
-  }, 4200);
+  const message = String(text || "").replace(/\s+/g, " ").trim();
+  if (!message || !toasts) return;
+  const item = document.createElement("div");
+  item.className = "toast";
+  item.setAttribute("role", "status");
+  const body = document.createElement("span");
+  body.textContent = message;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-x";
+  close.setAttribute("aria-label", "Dismiss");
+  close.textContent = "×";
+  close.addEventListener("click", () => dismissToast(item));
+  item.append(body, close);
+  toasts.append(item);
+  while (toasts.children.length > 3) dismissToast(toasts.firstElementChild);
+  item.dataset.timer = String(window.setTimeout(() => dismissToast(item), 2800));
 }
 
 function setBusy(title, detail, ratio) {

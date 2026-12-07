@@ -339,16 +339,41 @@
   </div>
 
   <div id="msg-callbar" class="msg-callbar" hidden>
-    <p id="msg-call-status"></p>
-    <button id="msg-call-accept" class="msg-chip" type="button" hidden>Answer</button>
-    <button id="msg-call-mute" class="msg-chip" type="button" hidden>Mute</button>
-    <button id="msg-call-share" class="msg-chip" type="button" hidden>Share screen</button>
-    <button id="msg-call-decline" class="msg-chip" type="button" hidden>Decline</button>
-    <button id="msg-call-hangup" class="msg-chip" type="button" hidden>Hang up</button>
+    <div class="msg-call-row">
+      <p id="msg-call-status"></p>
+      <div class="msg-call-actions">
+        <button id="msg-call-accept" class="msg-chip" type="button" hidden>Answer</button>
+        <button id="msg-call-mute" class="msg-chip" type="button" hidden>Mute</button>
+        <button id="msg-call-share" class="msg-chip" type="button" hidden>Share screen</button>
+        <button id="msg-call-watch" class="msg-chip" type="button" hidden>Watch</button>
+        <button id="msg-call-decline" class="msg-chip" type="button" hidden>Decline</button>
+        <button id="msg-call-hangup" class="msg-chip" type="button" hidden>Hang up</button>
+      </div>
+    </div>
+    <div id="msg-call-people" class="msg-call-people"></div>
     <audio id="msg-call-audio" autoplay></audio>
+    <audio id="msg-screen-audio" autoplay></audio>
   </div>
-  <div id="msg-screen-wrap" class="msg-screen-wrap" hidden>
-    <video id="msg-screen" autoplay playsinline></video>
+  <div id="msg-stage" class="msg-stage" hidden>
+    <header class="msg-stage-top">
+      <p id="msg-stage-title"></p>
+      <button id="msg-stage-min" class="msg-chip" type="button">Hide</button>
+    </header>
+    <div class="msg-stage-body">
+      <div id="msg-stage-view" class="msg-stage-view">
+        <video id="msg-screen" autoplay playsinline></video>
+        <p id="msg-stage-poster" class="msg-stage-poster">Voice call</p>
+        <p id="msg-stage-caption" class="msg-stage-caption" hidden></p>
+        <button id="msg-stage-full" class="msg-chip" type="button">Full screen</button>
+        <div id="msg-stage-thumbs" class="msg-stage-thumbs" hidden></div>
+      </div>
+      <aside id="msg-stage-roster" class="msg-stage-roster"></aside>
+    </div>
+    <div id="msg-self-share" class="msg-self-share" hidden>
+      <video id="msg-self-screen" muted autoplay playsinline></video>
+      <span>You are sharing your screen</span>
+      <button id="msg-self-stop" class="msg-chip" type="button">Stop sharing</button>
+    </div>
   </div>
   <div id="msg-share" class="msg-share" hidden>
     <div class="msg-share-card">
@@ -356,6 +381,7 @@
         <strong>Share a screen</strong>
         <button id="msg-share-close" class="msg-chip" type="button">Close</button>
       </header>
+      <label class="msg-share-audio"><input id="msg-share-audio" type="checkbox"> Share computer sound</label>
       <div id="msg-share-list" class="msg-share-list"></div>
     </div>
   </div>
@@ -492,7 +518,7 @@
     </div>
   </div>
 
-  <div id="toast" class="toast" hidden role="status"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
   <div class="dropmask" aria-hidden="true">Drop files to encrypt</div>
   <script type="module" src="js/app.js"></script>
 </body>

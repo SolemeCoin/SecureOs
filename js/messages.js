@@ -49,7 +49,16 @@ let callClock = 0;
 let localStream = null;
 let screenStream = null;
 let screenFrom = "";
+const remoteScreens = new Map();
+let focusedScreen = "";
+let stageOpen = false;
+let stageHeld = false;
+const callMembers = new Set();
 const callAudios = new Map();
+let levelCtx = null;
+let levelTimer = 0;
+const levelNodes = new Map();
+const speaking = new Set();
 const endedTracks = new WeakSet();
 let callMuted = false;
 let voiceShared = false;
@@ -150,7 +159,11 @@ function savedName(userId) {
 }
 
 function contactName(userId) {
-  return savedName(userId) || userId;
+  if (userId === "self" || (selfId && userId === selfId)) return "You";
+  if (isGroup(userId)) return savedName(userId) || "Group";
+  const contact = contacts.find((item) => item.userId === userId);
+  if (contact && contact.name) return contact.name;
+  return userId || "";
 }
 
 function setLabel(userId, name) {
@@ -188,8 +201,7 @@ function sanitizeLabels(value) {
 }
 
 function avatarLetter(userId) {
-  const name = savedName(userId);
-  const source = name || userId;
+  const source = contactName(userId) || userId || "?";
   return source.slice(0, 1).toUpperCase();
 }
 
@@ -327,6 +339,7 @@ function render() {
     avatar.style.background = `hsl(${avatarHue(userId)} 42% 32%)`;
     const name = document.createElement("strong");
     name.textContent = contactName(userId);
+    if (name.textContent === userId) name.classList.add("is-key");
     const detail = document.createElement("small");
     const last = threads[userId]?.[threads[userId].length - 1];
     detail.textContent = last ? previewText(last) : (isGroup(userId) ? "Group" : (online.has(userId) ? "Online" : "Offline"));
@@ -453,6 +466,7 @@ function render() {
       const who = document.createElement("b");
       who.className = "msg-who";
       who.textContent = contactName(item.from);
+      if (who.textContent === item.from) who.classList.add("is-key");
       row.append(who);
     }
     if (continued) row.classList.add("continued");
@@ -777,18 +791,269 @@ function callClockText() {
   return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function rosterIds() {
+  const ids = [];
+  if ((callPhase === "live" || callPhase === "outgoing") && selfId) ids.push(selfId);
+  if (isGroup(callWith)) {
+    for (const id of callMembers) if (id !== selfId) ids.push(id);
+  } else if (KEY_RE.test(callWith)) ids.push(callWith);
+  return ids;
+}
+
+function rememberMember(userId) {
+  if (!KEY_RE.test(String(userId || "")) || userId === selfId) return false;
+  if (callMembers.has(userId)) return false;
+  callMembers.add(userId);
+  return true;
+}
+
+function forgetLevel(userId) {
+  const node = levelNodes.get(userId);
+  if (node) {
+    try { node.source.disconnect(); } catch { /* The meter is already stopped. */ }
+  }
+  levelNodes.delete(userId);
+  speaking.delete(userId);
+}
+
+function clearLevels() {
+  for (const id of [...levelNodes.keys()]) forgetLevel(id);
+  if (levelTimer) {
+    clearInterval(levelTimer);
+    levelTimer = 0;
+  }
+}
+
+function forgetMember(userId) {
+  callMembers.delete(userId);
+  forgetLevel(userId);
+}
+
+function clearMembers() {
+  callMembers.clear();
+  clearLevels();
+}
+
+function watchLevel(userId, stream) {
+  if (!userId || !stream || !stream.getAudioTracks().some((track) => track.readyState === "live")) return;
+  const existing = levelNodes.get(userId);
+  if (existing && existing.stream === stream) return;
+  forgetLevel(userId);
+  try {
+    if (!levelCtx) levelCtx = new AudioContext();
+    if (levelCtx.state === "suspended") void levelCtx.resume();
+    const source = levelCtx.createMediaStreamSource(stream);
+    const analyser = levelCtx.createAnalyser();
+    analyser.fftSize = 256;
+    source.connect(analyser);
+    levelNodes.set(userId, { source, analyser, stream });
+  } catch {
+    /* This stream has no readable audio. */
+  }
+  if (!levelTimer) levelTimer = window.setInterval(sampleSpeaking, 160);
+}
+
+function sampleSpeaking() {
+  let changed = false;
+  for (const [userId, node] of levelNodes) {
+    const data = new Uint8Array(node.analyser.fftSize);
+    node.analyser.getByteTimeDomainData(data);
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 1) {
+      const value = (data[i] - 128) / 128;
+      sum += value * value;
+    }
+    const on = Math.sqrt(sum / data.length) > 0.045 && !(userId === selfId && callMuted);
+    if (on !== speaking.has(userId)) {
+      if (on) speaking.add(userId);
+      else speaking.delete(userId);
+      changed = true;
+    }
+  }
+  if (changed) paintPeople();
+}
+
+function seatNote(userId) {
+  const bits = [];
+  if (userId === selfId && !localStream) bits.push("Listening");
+  else if (userId === selfId && callMuted) bits.push("Muted");
+  else if (speaking.has(userId)) bits.push("Speaking");
+  if ((userId === selfId && screenStream) || remoteScreens.has(userId)) bits.push("Sharing");
+  return bits.join(" · ");
+}
+
+function paintPeople() {
+  const ids = rosterIds();
+  const host = $("msg-call-people");
+  const roster = $("msg-stage-roster");
+  if (host) {
+    host.hidden = !ids.length || (stageOpen && callPhase === "live");
+    host.replaceChildren();
+    if (!host.hidden) {
+      for (const id of ids) host.append(peopleChip(id));
+    }
+  }
+  if (roster) {
+    roster.replaceChildren();
+    for (const id of ids) roster.append(peopleSeat(id));
+  }
+}
+
+function peopleChip(userId) {
+  const chip = document.createElement("span");
+  chip.className = "msg-pill";
+  if (speaking.has(userId) && !(userId === selfId && callMuted)) chip.classList.add("is-speaking");
+  const avatar = document.createElement("span");
+  avatar.className = "msg-avatar";
+  avatar.textContent = avatarLetter(userId);
+  avatar.style.background = `hsl(${avatarHue(userId)} 42% 32%)`;
+  const label = document.createElement("span");
+  label.textContent = contactName(userId);
+  if (label.textContent === userId) label.classList.add("is-key");
+  chip.append(avatar, label);
+  return chip;
+}
+
+function peopleSeat(userId) {
+  const row = document.createElement("div");
+  row.className = "msg-seat";
+  if (speaking.has(userId) && !(userId === selfId && callMuted)) row.classList.add("is-speaking");
+  const avatar = document.createElement("span");
+  avatar.className = "msg-avatar";
+  avatar.textContent = avatarLetter(userId);
+  avatar.style.background = `hsl(${avatarHue(userId)} 42% 32%)`;
+  const copy = document.createElement("div");
+  const name = document.createElement("strong");
+  name.textContent = contactName(userId);
+  if (name.textContent === userId) name.classList.add("is-key");
+  const sub = document.createElement("small");
+  sub.textContent = seatNote(userId);
+  copy.append(name, sub);
+  row.append(avatar, copy);
+  return row;
+}
+
+function watchStream() {
+  if (focusedScreen === "self" && screenStream) return screenStream;
+  if (focusedScreen && remoteScreens.has(focusedScreen)) return remoteScreens.get(focusedScreen);
+  const first = remoteScreens.keys().next().value || "";
+  if (first) {
+    focusedScreen = first;
+    return remoteScreens.get(first);
+  }
+  if (screenStream) {
+    focusedScreen = "self";
+    return screenStream;
+  }
+  focusedScreen = "";
+  return null;
+}
+
+function paintScreen() {
+  const stage = $("msg-stage");
+  const video = $("msg-screen");
+  const poster = $("msg-stage-poster");
+  const caption = $("msg-stage-caption");
+  const showStage = Boolean(callWith && callPhase === "live" && stageOpen);
+  if (stage) stage.hidden = !showStage;
+  const stream = showStage ? watchStream() : (focusedScreen === "self" ? screenStream : remoteScreens.get(focusedScreen) || null);
+  const heard = focusedScreen && focusedScreen !== "self" ? remoteScreens.get(focusedScreen) : null;
+  const screenAudio = $("msg-screen-audio");
+  if (screenAudio) {
+    if (heard) {
+      if (screenAudio.srcObject !== heard) {
+        screenAudio.srcObject = heard;
+        void screenAudio.play().catch(() => {});
+      }
+    } else if (screenAudio.srcObject) screenAudio.srcObject = null;
+  }
+  if (video) {
+    video.muted = true;
+    if (showStage && stream) {
+      if (video.srcObject !== stream) {
+        video.srcObject = stream;
+        void video.play().catch(() => {});
+      }
+    } else if (video.srcObject) video.srcObject = null;
+  }
+  if (poster) {
+    poster.hidden = Boolean(stream);
+    poster.textContent = screenStream ? "You are sharing your screen" : "Voice call";
+  }
+  if (caption) {
+    caption.hidden = !stream;
+    caption.textContent = !stream ? "" : focusedScreen === "self" ? "You are sharing" : `${contactName(focusedScreen)} is sharing`;
+    caption.classList.toggle("is-key", Boolean(stream) && focusedScreen !== "self" && contactName(focusedScreen) === focusedScreen);
+  }
+  const selfBar = $("msg-self-share");
+  const selfVideo = $("msg-self-screen");
+  if (selfBar) selfBar.hidden = !showStage || !screenStream;
+  if (selfVideo) {
+    if (screenStream && showStage) {
+      if (selfVideo.srcObject !== screenStream) {
+        selfVideo.srcObject = screenStream;
+        void selfVideo.play().catch(() => {});
+      }
+    } else if (selfVideo.srcObject) selfVideo.srcObject = null;
+  }
+  paintThumbs(showStage);
+}
+
+function paintThumbs(showStage) {
+  const host = $("msg-stage-thumbs");
+  if (!host) return;
+  const ids = [];
+  if (screenStream) ids.push("self");
+  for (const id of remoteScreens.keys()) ids.push(id);
+  host.hidden = !showStage || ids.length < 2;
+  const sig = ids.join(",");
+  if (host.dataset.sig === sig && host.childElementCount === ids.length) {
+    for (const button of host.children) button.classList.toggle("on", button.dataset.user === focusedScreen);
+    return;
+  }
+  host.dataset.sig = sig;
+  host.replaceChildren();
+  for (const id of ids) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "msg-thumb";
+    button.dataset.user = id;
+    button.classList.toggle("on", id === focusedScreen);
+    const thumb = document.createElement("video");
+    thumb.autoplay = true;
+    thumb.muted = true;
+    thumb.playsInline = true;
+    thumb.srcObject = id === "self" ? screenStream : remoteScreens.get(id);
+    const label = document.createElement("span");
+    label.textContent = contactName(id);
+    if (label.textContent === id) label.classList.add("is-key");
+    button.append(thumb, label);
+    button.addEventListener("click", () => {
+      focusedScreen = id;
+      screenFrom = id === "self" ? "" : id;
+      paintScreen();
+    });
+    host.append(button);
+  }
+}
+
 function paintCall() {
   const bar = $("msg-callbar");
   if (!bar) return;
   bar.hidden = !(callWith && callPhase);
-  const name = callWith ? (contactName(callWith) || "Contact") : "";
+  const name = callWith ? contactName(callWith) : "";
   const status = $("msg-call-status");
   if (status) {
     if (callPhase === "incoming") status.textContent = isGroup(callWith) ? `Call in ${name}` : `${name} is calling`;
     else if (callPhase === "outgoing") status.textContent = `Calling ${name}…`;
-    else if (callPhase === "live") status.textContent = `Call with ${name} · ${callClockText()}${localStream ? "" : " · listening"}`;
-    else status.textContent = "";
+    else if (callPhase === "live") {
+      const others = rosterIds().filter((id) => id !== selfId);
+      const who = isGroup(callWith) ? (others.length ? `${others.length + 1} in the call` : "Waiting for the group") : name;
+      status.textContent = `${who} · ${callClockText()}${localStream ? "" : " · listening"}`;
+    } else status.textContent = "";
   }
+  const stageTitle = $("msg-stage-title");
+  if (stageTitle && status) stageTitle.textContent = status.textContent;
   const accept = $("msg-call-accept");
   if (accept) {
     accept.hidden = callPhase !== "incoming";
@@ -810,6 +1075,13 @@ function paintCall() {
     share.hidden = callPhase !== "live";
     share.textContent = screenStream ? "Stop sharing" : "Share screen";
   }
+  const watch = $("msg-call-watch");
+  if (watch) {
+    const canWatch = callPhase === "live" && (isGroup(callWith) || screenStream || remoteScreens.size);
+    watch.hidden = !canWatch || stageOpen;
+  }
+  paintPeople();
+  paintScreen();
   if (callPhase === "live" && !callClock) callClock = window.setInterval(paintCall, 1000);
   if (callPhase !== "live" && callClock) {
     clearInterval(callClock);
@@ -835,6 +1107,7 @@ function stopLocalAudio() {
   dropStream(stream);
   dropStream(screen);
   clearAllCallAudio();
+  clearMembers();
   clearRemoteScreen();
   const audio = $("msg-call-audio");
   if (audio) audio.srcObject = null;
@@ -878,36 +1151,26 @@ async function shareVoice(chatId) {
 }
 
 function attachCallAudio(userId, stream, metadata) {
-  if (!KEY_RE.test(String(userId || "")) || userId !== callWith) return;
+  if (!KEY_RE.test(String(userId || ""))) return;
+  const groupCall = isGroup(callWith);
+  if (!groupCall && userId !== callWith) return;
   if (callPhase !== "live" && callPhase !== "outgoing") return;
+  if (groupCall && callPhase !== "live") return;
+  if (groupCall) rememberMember(userId);
   const kind = metadata && typeof metadata === "object" ? metadata.type : "";
   const hasVideo = stream.getVideoTracks().some((track) => track.readyState === "live");
   if (kind === "screen" || (hasVideo && kind !== "voice")) {
-    const video = $("msg-screen");
-    const wrap = $("msg-screen-wrap");
-    if (!video) return;
-    if (video.srcObject !== stream) {
-      video.srcObject = stream;
-      void video.play().catch(() => {});
-    }
-    screenFrom = userId;
-    if (wrap) wrap.hidden = false;
-    const track = stream.getVideoTracks()[0];
-    if (track && !endedTracks.has(track)) {
-      endedTracks.add(track);
-      track.addEventListener("ended", () => {
-        if (video.srcObject === stream) clearRemoteScreen();
-      });
-    }
+    showRemoteScreen(userId, stream);
     return;
   }
   if (kind && kind !== "voice") return;
   playCallAudio(userId, stream);
+  watchLevel(userId, stream);
   if (callPhase !== "live") {
     callPhase = "live";
     callStarted = callStarted || Date.now();
     paintCall();
-  }
+  } else paintPeople();
 }
 
 async function startCall() {
@@ -922,7 +1185,9 @@ async function startCall() {
   }
   if (callPhase === "live" || callPhase === "outgoing") return;
   if (isGroup(activeUser)) {
+    callMembers.clear();
     localStream = await openMicrophone();
+    if (localStream) watchLevel(selfId, localStream);
     callWith = activeUser;
     callPhase = "live";
     callStarted = Date.now();
@@ -937,6 +1202,7 @@ async function startCall() {
     return;
   }
   localStream = await openMicrophone();
+  if (localStream) watchLevel(selfId, localStream);
   callWith = activeUser;
   callPhase = "outgoing";
   callStarted = 0;
@@ -954,6 +1220,7 @@ async function answerCall() {
   const userId = callWith;
   const joining = isGroup(userId);
   localStream = await openMicrophone();
+  if (localStream) watchLevel(selfId, localStream);
   callPhase = "live";
   callStarted = Date.now();
   paintCall();
@@ -981,9 +1248,29 @@ async function stopScreenShare() {
   const stream = screenStream;
   const chatId = callWith;
   screenStream = null;
+  if (focusedScreen === "self") focusedScreen = remoteScreens.keys().next().value || "";
+  if (!remoteScreens.size) {
+    stageOpen = false;
+    stageHeld = false;
+  }
   dropStream(stream);
   paintCall();
   if (stream && chatId) await sendCallNotice(chatId, { kind: "call", phase: "screen-stop" });
+}
+
+async function captureDisplay(withAudio) {
+  try {
+    return await navigator.mediaDevices.getDisplayMedia({
+      video: {
+        frameRate: { ideal: 60, max: 60 },
+        width: { ideal: 1920, max: 1920 },
+        height: { ideal: 1080, max: 1080 },
+      },
+      audio: Boolean(withAudio),
+    });
+  } catch {
+    return null;
+  }
 }
 
 async function beginShare(sourceId) {
@@ -992,23 +1279,16 @@ async function beginShare(sourceId) {
     toast("This computer cannot share a screen.");
     return;
   }
-  const chosen = await window.hushDesktop.chooseShareSource(sourceId);
+  const withAudio = Boolean($("msg-share-audio")?.checked);
+  const chosen = await window.hushDesktop.chooseShareSource(sourceId, withAudio);
   if (!chosen) {
     toast("That screen could not be shared.");
     return;
   }
-  let stream = null;
-  try {
-    stream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        frameRate: { ideal: 30, max: 30 },
-        width: { ideal: 1920, max: 1920 },
-        height: { ideal: 1080, max: 1080 },
-      },
-      audio: false,
-    });
-  } catch {
-    stream = null;
+  let stream = await captureDisplay(withAudio);
+  if (!stream && withAudio) {
+    const again = await window.hushDesktop.chooseShareSource(sourceId, false);
+    stream = again ? await captureDisplay(false) : null;
   }
   if (!stream || callPhase !== "live" || !callWith) {
     if (stream) dropStream(stream);
@@ -1020,7 +1300,7 @@ async function beginShare(sourceId) {
     try { trackTune.contentHint = "motion"; } catch { /* Older runtimes ignore this. */ }
     try {
       await trackTune.applyConstraints({
-        frameRate: { ideal: 30, max: 30 },
+        frameRate: { ideal: 60, max: 60 },
         width: { ideal: 1920, max: 1920 },
         height: { ideal: 1080, max: 1080 },
       });
@@ -1034,6 +1314,9 @@ async function beginShare(sourceId) {
   }
   if (screenStream) dropStream(screenStream);
   screenStream = stream;
+  stageHeld = false;
+  stageOpen = true;
+  focusedScreen = "self";
   const track = stream.getVideoTracks()[0];
   if (track) track.addEventListener("ended", () => {
     if (screenStream === stream) void stopScreenShare();
@@ -1088,28 +1371,47 @@ async function handleCall(userId, payload, roomId) {
   if (phase === "screen-stop") {
     const chatId = group || userId;
     if (callWith !== chatId) return;
-    if (!screenFrom || screenFrom === userId) clearRemoteScreen();
+    hideRemoteScreen(userId);
+    return;
+  }
+  if (phase === "roster" && group && callWith === group) {
+    const members = Array.isArray(payload.members) ? payload.members : [];
+    for (const id of members) rememberMember(id);
+    paintCall();
     return;
   }
   if (group) {
     if (phase === "join") {
-      if (callWith && callWith !== group && (callPhase === "live" || callPhase === "outgoing")) return;
+      if (callWith && callWith !== group) return;
+      const known = callMembers.has(userId);
+      rememberMember(userId);
       if (callWith === group && callPhase === "live") {
-        if (localStream) await shareStreamTo(group, userId, localStream, "voice");
-        if (screenStream) await shareStreamTo(group, userId, screenStream, "screen");
+        if (!known) {
+          const members = [selfId, ...callMembers].filter((id) => KEY_RE.test(id));
+          void sendCallTo(group, userId, { kind: "call", phase: "roster", members });
+          if (localStream) await shareStreamTo(group, userId, localStream, "voice");
+          if (screenStream) await shareStreamTo(group, userId, screenStream, "screen");
+        }
+        paintCall();
         return;
       }
-      if (callPhase === "incoming" && callWith === group) return;
+      if (callPhase === "incoming" && callWith === group) {
+        paintCall();
+        return;
+      }
       callWith = group;
       callPhase = "incoming";
       activeUser = group;
-      toast(`Call in ${savedName(group) || "the group"}.`);
+      toast(`Call in ${contactName(group)}.`);
       render();
       return;
     }
     if (phase === "leave" || phase === "hangup") {
+      if (callWith !== group) return;
+      forgetMember(userId);
       clearRemoteAudio(userId);
-      if (screenFrom === userId) clearRemoteScreen();
+      hideRemoteScreen(userId);
+      paintCall();
     }
     return;
   }
@@ -1229,12 +1531,61 @@ function chatEntries(chatId) {
   return deliveryRooms(chatId);
 }
 
+function showRemoteScreen(userId, stream) {
+  const fresh = !remoteScreens.has(userId);
+  remoteScreens.set(userId, stream);
+  const track = stream.getVideoTracks()[0];
+  if (track && !endedTracks.has(track)) {
+    endedTracks.add(track);
+    track.addEventListener("ended", () => {
+      if (remoteScreens.get(userId) === stream) hideRemoteScreen(userId);
+    });
+  }
+  if (fresh) {
+    stageHeld = false;
+    stageOpen = true;
+    if (!focusedScreen || focusedScreen === "self") focusedScreen = userId;
+  }
+  screenFrom = focusedScreen === "self" ? "" : focusedScreen;
+  paintCall();
+}
+
+function hideRemoteScreen(userId) {
+  if (userId) {
+    if (!remoteScreens.has(userId)) return;
+    remoteScreens.delete(userId);
+    if (focusedScreen === userId) focusedScreen = remoteScreens.keys().next().value || (screenStream ? "self" : "");
+  } else {
+    remoteScreens.clear();
+    focusedScreen = screenStream ? "self" : "";
+  }
+  screenFrom = focusedScreen === "self" ? "" : focusedScreen;
+  if (!remoteScreens.size && !screenStream) {
+    stageOpen = false;
+    stageHeld = false;
+  }
+  paintCall();
+}
+
 function clearRemoteScreen() {
+  remoteScreens.clear();
+  focusedScreen = "";
   screenFrom = "";
+  stageOpen = false;
+  stageHeld = false;
   const video = $("msg-screen");
-  const wrap = $("msg-screen-wrap");
+  const selfVideo = $("msg-self-screen");
+  const stage = $("msg-stage");
+  const thumbs = $("msg-stage-thumbs");
   if (video) video.srcObject = null;
-  if (wrap) wrap.hidden = true;
+  if (selfVideo) selfVideo.srcObject = null;
+  const screenAudio = $("msg-screen-audio");
+  if (screenAudio) screenAudio.srcObject = null;
+  if (stage) stage.hidden = true;
+  if (thumbs) {
+    thumbs.dataset.sig = "";
+    thumbs.replaceChildren();
+  }
 }
 
 function clearRemoteAudio(userId) {
@@ -1274,7 +1625,8 @@ async function raiseShareRate(entry) {
       try {
         const params = sender.getParameters();
         if (!params.encodings || !params.encodings.length) params.encodings = [{}];
-        params.encodings[0].maxFramerate = 30;
+        params.encodings[0].maxFramerate = 60;
+        params.degradationPreference = "maintain-framerate";
         await sender.setParameters(params);
       } catch {
         /* The browser keeps its own pace. */
@@ -1304,6 +1656,21 @@ async function shareStream(chatId, stream, type) {
     if (await shareStreamTo(chatId, userId, stream, type)) shared = true;
   }
   return shared;
+}
+
+async function sendCallTo(chatId, userId, payload) {
+  if (!KEY_RE.test(userId)) return false;
+  if (isGroup(chatId)) {
+    const entry = rooms.find((item) => item.id === chatId);
+    if (!entry) return false;
+    try {
+      await entry.mail.send(payload, { target: userId, signal: AbortSignal.timeout(8000) });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return sendMail(userId, payload, 8000);
 }
 
 async function sendCallNotice(chatId, payload, timeoutMs = 8000) {
@@ -1597,8 +1964,10 @@ async function joinNetwork() {
       if (gen !== generation) return;
       refreshOnline();
       if (isGroup(id)) {
+        forgetMember(userId);
         clearRemoteAudio(userId);
-        if (screenFrom === userId) clearRemoteScreen();
+        if (remoteScreens.has(userId)) hideRemoteScreen(userId);
+        else paintCall();
       } else if (userId && callWith === userId && !online.has(userId)) void finishCall("");
       render();
     });
@@ -1951,6 +2320,25 @@ export function wireMessages(notify, save, confirm, saveFile) {
   $("msg-call-mute")?.addEventListener("click", toggleCallMute);
   $("msg-call-share")?.addEventListener("click", () => {
     void toggleScreenShare();
+  });
+  $("msg-call-watch")?.addEventListener("click", () => {
+    stageHeld = false;
+    stageOpen = true;
+    paintCall();
+  });
+  $("msg-stage-min")?.addEventListener("click", () => {
+    stageHeld = true;
+    stageOpen = false;
+    paintCall();
+  });
+  $("msg-stage-full")?.addEventListener("click", () => {
+    const view = $("msg-stage-view");
+    if (!view) return;
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void view.requestFullscreen().catch(() => toast("Full screen is not available."));
+  });
+  $("msg-self-stop")?.addEventListener("click", () => {
+    void stopScreenShare();
   });
   $("msg-share-close")?.addEventListener("click", hideSharePicker);
   $("msg-voice")?.addEventListener("click", () => {
