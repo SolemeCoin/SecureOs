@@ -255,14 +255,14 @@ function portableExePath() {
 
 function portableDownloadUrl(tag) {
   if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("That release could not be installed.");
-  return `https://github.com/SolemeCoin/SecureOs/releases/download/${tag}/Notes-${tag.slice(1)}.exe`;
+  return `https://github.com/SolemeCoin/SecureOs/releases/download/${tag}/Notes.exe`;
 }
 
 async function installPortableRelease(release) {
   const tag = String(release && release.tag_name || "");
   const dest = portableExePath();
   if (!dest) throw new Error("This copy cannot replace its own app file.");
-  const assetName = `Notes-${tag.slice(1)}.exe`;
+  const assetName = "Notes.exe";
   const assets = Array.isArray(release.assets) ? release.assets : [];
   if (!assets.some((asset) => asset && asset.name === assetName)) {
     throw new Error("That release does not include an app file.");

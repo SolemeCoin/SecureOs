@@ -10,11 +10,11 @@ $dist = Join-Path $root "dist"
 if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
 npm run pack
 if ($LASTEXITCODE -ne 0) { throw "The executable was not built." }
-$exe = Join-Path $dist "Notes-$version.exe"
+$exe = Join-Path $dist "Notes.exe"
 $source = Join-Path $dist "Notes-$version-source.zip"
-if (-not (Test-Path -LiteralPath $exe)) { throw "Notes-$version.exe was not created." }
+if (-not (Test-Path -LiteralPath $exe)) { throw "Notes.exe was not created." }
 git archive --format=zip --output $source HEAD
 if (-not (Test-Path -LiteralPath $source)) { throw "The source archive was not created." }
 gh release upload $tag $exe $source --repo SolemeCoin/SecureOs --clobber
 if ($LASTEXITCODE -ne 0) { throw "The release files were not uploaded." }
-Write-Host "Uploaded Notes-$version.exe and Notes-$version-source.zip to $tag"
+Write-Host "Uploaded Notes.exe and Notes-$version-source.zip to $tag"

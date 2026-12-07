@@ -1,7 +1,7 @@
 {
   "name": "hush",
   "productName": "HUSH",
-  "version": "1.10.18",
+  "version": "1.10.19",
   "private": true,
   "description": "Private encrypted library with a built-in browser",
   "main": "electron/main.js",
@@ -29,7 +29,7 @@
       "signAndEditExecutable": false
     },
     "portable": {
-      "artifactName": "Notes-${version}.exe"
+      "artifactName": "Notes.exe"
     }
   },
   "devDependencies": {
