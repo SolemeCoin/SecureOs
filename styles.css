@@ -908,6 +908,7 @@ input:focus, select:focus, button:focus-visible {
   gap: 8px;
 }
 .msg-side-head { align-items: flex-start; }
+.msg-side-actions { display: flex; gap: 8px; flex: none; }
 .msg-side-head strong {
   display: block;
   font-family: var(--serif);
@@ -1179,6 +1180,7 @@ input:focus, select:focus, button:focus-visible {
 }
 .msg-bubble.continued { margin-top: -1px; }
 .msg-bubble p { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.msg-who { display: block; margin-bottom: 2px; font-size: 11px; font-weight: 650; color: rgba(213, 222, 230, 0.8); }
 .msg-bubble small { display: block; margin-top: 4px; color: rgba(238, 242, 245, 0.62); font-size: 11px; }
 .msg-bubble.continued small { display: none; }
 .msg-bubble:has(img), .msg-bubble:has(video) { padding: 4px; background: transparent; }

@@ -1,8 +1,10 @@
 const APP_ID = "notes.desk.messages";
 const KEY_RE = /^[0-9A-Za-z]{22}$/;
+const GROUP_RE = /^grp_[0-9a-f]{32}$/;
 const MAX_TEXT = 4000;
 const MAX_THREAD = 300;
 const MAX_CONTACTS = 50;
+const MAX_GROUPS = 20;
 const MIN_VANISH = 60 * 1000;
 const MAX_VANISH = 365 * 24 * 60 * 60 * 1000;
 const MAX_IMAGE = 15 * 1024 * 1024;
@@ -21,6 +23,7 @@ let secret = "";
 let selfId = "";
 let identity = null;
 let contacts = [];
+let groups = [];
 let threads = {};
 let activeUser = "";
 let online = new Set();
@@ -45,6 +48,8 @@ let callStarted = 0;
 let callClock = 0;
 let localStream = null;
 let screenStream = null;
+let screenFrom = "";
+const callAudios = new Map();
 const endedTracks = new WeakSet();
 let callMuted = false;
 let voiceShared = false;
@@ -93,11 +98,14 @@ function cleanMessage(item) {
   const media = cleanMediaKind(item.media);
   const fileId = typeof item.fileId === "string" && /^[0-9A-Za-z-]{8,80}$/.test(item.fileId) ? item.fileId : "";
   if (!text.trim() && !(media && fileId)) return null;
+  let from = "them";
+  if (item.from === "me") from = "me";
+  else if (KEY_RE.test(item.from)) from = item.from;
   const message = {
     id: item.id.slice(0, 80),
     text,
     at: Number(item.at) || Date.now(),
-    from: item.from === "me" ? "me" : "them",
+    from,
     status: item.status === "sent" || item.status === "waiting" ? item.status : "in",
   };
   const expireAt = Number(item.expireAt);
@@ -117,14 +125,25 @@ function sanitizeThreads(value) {
   const next = {};
   if (!value || typeof value !== "object") return next;
   for (const [userId, list] of Object.entries(value)) {
-    if (!KEY_RE.test(userId) || !Array.isArray(list)) continue;
+    if ((!KEY_RE.test(userId) && !GROUP_RE.test(userId)) || !Array.isArray(list)) continue;
     const messages = list.map(cleanMessage).filter(Boolean).slice(-MAX_THREAD);
     if (messages.length) next[userId] = messages;
   }
   return next;
 }
 
+function isGroup(id) {
+  return GROUP_RE.test(id);
+}
+
+function cleanGroup(item) {
+  if (!item || !GROUP_RE.test(item.id)) return null;
+  return { id: item.id, name: cleanName(item.name) || "Group", added: Number(item.added) || Date.now() };
+}
+
 function savedName(userId) {
+  const group = groups.find((item) => item.id === userId);
+  if (group) return group.name || "Group";
   const contact = contacts.find((item) => item.userId === userId);
   if (contact && contact.name) return contact.name;
   return labels[userId] || "";
@@ -135,6 +154,16 @@ function contactName(userId) {
 }
 
 function setLabel(userId, name) {
+  if (isGroup(userId)) {
+    const group = groups.find((item) => item.id === userId);
+    if (!group) return;
+    const cleaned = cleanName(name) || "Group";
+    if (group.name === cleaned) return;
+    group.name = cleaned;
+    remember();
+    render();
+    return;
+  }
   if (!KEY_RE.test(userId)) return;
   const cleaned = cleanName(name);
   const contact = contacts.find((item) => item.userId === userId);
@@ -175,7 +204,7 @@ function isContact(userId) {
 }
 
 export function exportMessagesState() {
-  return { secret, contacts, threads, labels, vanish };
+  return { secret, contacts, groups, threads, labels, vanish };
 }
 
 function clampVanish(ms) {
@@ -188,7 +217,7 @@ function sanitizeVanish(value) {
   const next = {};
   if (!value || typeof value !== "object") return next;
   for (const [userId, ms] of Object.entries(value)) {
-    if (!KEY_RE.test(userId)) continue;
+    if (!KEY_RE.test(userId) && !GROUP_RE.test(userId)) continue;
     const cleaned = clampVanish(ms);
     if (cleaned) next[userId] = cleaned;
   }
@@ -230,7 +259,7 @@ function sweepExpired() {
 }
 
 function storeVanish(userId, ms, announce) {
-  if (!KEY_RE.test(userId)) return;
+  if (!KEY_RE.test(userId) && !GROUP_RE.test(userId)) return;
   const next = clampVanish(ms);
   const previous = vanish[userId] || 0;
   if (previous === next) return;
@@ -245,7 +274,7 @@ function storeVanish(userId, ms, announce) {
   remember();
   sweepExpired();
   render();
-  if (announce) void sendControl(userId, { kind: "vanish", ms: next });
+  if (announce) void sendCallNotice(userId, { kind: "vanish", ms: next });
 }
 
 function remember() {
@@ -269,7 +298,7 @@ function showMessagesMode() {
 }
 
 function people() {
-  const ids = new Set(contacts.map((item) => item.userId));
+  const ids = new Set([...contacts.map((item) => item.userId), ...groups.map((item) => item.id)]);
   for (const userId of Object.keys(threads)) ids.add(userId);
   return [...ids].sort((a, b) => {
     const aAt = threads[a]?.[threads[a].length - 1]?.at || 0;
@@ -293,14 +322,14 @@ function render() {
     button.classList.toggle("on", userId === activeUser);
     const avatar = document.createElement("span");
     avatar.className = "msg-avatar";
-    avatar.classList.toggle("is-online", online.has(userId));
+    avatar.classList.toggle("is-online", chatOnline(userId));
     avatar.textContent = avatarLetter(userId);
     avatar.style.background = `hsl(${avatarHue(userId)} 42% 32%)`;
     const name = document.createElement("strong");
     name.textContent = contactName(userId);
     const detail = document.createElement("small");
     const last = threads[userId]?.[threads[userId].length - 1];
-    detail.textContent = last ? previewText(last) : (online.has(userId) ? "Online" : "Offline");
+    detail.textContent = last ? previewText(last) : (isGroup(userId) ? "Group" : (online.has(userId) ? "Online" : "Offline"));
     const time = document.createElement("time");
     if (last) {
       time.dateTime = new Date(last.at).toISOString();
@@ -355,22 +384,30 @@ function render() {
   if (avatar) {
     avatar.hidden = false;
     avatar.textContent = avatarLetter(activeUser);
-    avatar.classList.toggle("is-online", online.has(activeUser));
+    avatar.classList.toggle("is-online", chatOnline(activeUser));
     avatar.style.background = `hsl(${avatarHue(activeUser)} 42% 32%)`;
   }
   if (presence) {
-    const here = online.has(activeUser);
+    const here = chatOnline(activeUser);
     presence.classList.toggle("is-online", here);
-    const where = here ? "Online" : "Offline";
-    presence.textContent = isContact(activeUser) ? where : `${where}. Add them as a contact to reply.`;
+    if (isGroup(activeUser)) {
+      const count = roomUsers(activeUser).length;
+      presence.textContent = count ? `${count} online` : "Waiting for the group";
+    } else {
+      const where = here ? "Online" : "Offline";
+      presence.textContent = isContact(activeUser) ? where : `${where}. Add them as a contact to reply.`;
+    }
   }
-  if (remove) remove.hidden = !isContact(activeUser);
-  if (saveContact) saveContact.hidden = isContact(activeUser);
+  if (remove) {
+    remove.hidden = !isContact(activeUser) && !isGroup(activeUser);
+    remove.textContent = isGroup(activeUser) ? "Leave" : "Remove";
+  }
+  if (saveContact) saveContact.hidden = isContact(activeUser) || isGroup(activeUser);
   if ($("msg-clear")) $("msg-clear").hidden = false;
   fillVanish(activeUser);
-  if (compose) compose.hidden = !isContact(activeUser);
+  if (compose) compose.hidden = !isContact(activeUser) && !isGroup(activeUser);
   const callButton = $("msg-call");
-  if (callButton) callButton.hidden = !isContact(activeUser) || (callWith === activeUser && Boolean(callPhase));
+  if (callButton) callButton.hidden = (!isContact(activeUser) && !isGroup(activeUser)) || (callWith === activeUser && Boolean(callPhase));
   paintCall();
   const voice = $("msg-voice");
   if (voice) {
@@ -387,9 +424,11 @@ function render() {
   if (!messages.length) {
     log.append(emptyNote(
       "Nothing here yet",
-      isContact(activeUser)
-        ? "Send a note, a photo, a video, or a voice message."
-        : "This key wrote to you. Add it as a contact to reply."
+      isGroup(activeUser)
+        ? "Messages, voice, and screen sharing stay between the apps in this group."
+        : isContact(activeUser)
+          ? "Send a note, a photo, a video, or a voice message."
+          : "This key wrote to you. Add it as a contact to reply."
     ));
   }
   const mediaNodes = [];
@@ -410,6 +449,12 @@ function render() {
       && new Date(next.at).toDateString() === day;
     const row = document.createElement("div");
     row.className = item.from === "me" ? "msg-bubble mine" : "msg-bubble";
+    if (isGroup(activeUser) && item.from !== "me" && KEY_RE.test(item.from)) {
+      const who = document.createElement("b");
+      who.className = "msg-who";
+      who.textContent = contactName(item.from);
+      row.append(who);
+    }
     if (continued) row.classList.add("continued");
     const holder = appendMessageBody(row, item);
     const meta = document.createElement("small");
@@ -650,10 +695,45 @@ function mimeForFile(file, kind) {
   return "video/mp4";
 }
 
+function createGroup() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const id = `grp_${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  if (groups.length >= MAX_GROUPS) {
+    toast("Leave a group before creating another.");
+    return;
+  }
+  groups.push({ id, name: "Group", added: Date.now() });
+  activeUser = id;
+  remember();
+  render();
+  void connect();
+  navigator.clipboard.writeText(id).then(
+    () => toast("Group key copied. Send it to the people who should join."),
+    () => toast("Group created. The key is under the name.")
+  );
+}
+
 function addContact(userId, name) {
   const key = String(userId || "").trim();
+  if (isGroup(key)) {
+    if (groups.some((item) => item.id === key)) {
+      activeUser = key;
+      render();
+      return;
+    }
+    if (groups.length >= MAX_GROUPS) {
+      toast("Leave a group before joining another.");
+      return;
+    }
+    groups.push({ id: key, name: cleanName(name) || "Group", added: Date.now() });
+    activeUser = key;
+    remember();
+    render();
+    void connect();
+    return;
+  }
   if (!KEY_RE.test(key)) {
-    toast("That key should be 22 letters and numbers.");
+    toast("Paste a person's key, or a group key.");
     return;
   }
   if (key === selfId) {
@@ -681,6 +761,7 @@ function addContact(userId, name) {
 function removeActive() {
   if (!activeUser) return;
   if (callWith === activeUser) void finishCall("hangup");
+  if (isGroup(activeUser)) groups = groups.filter((item) => item.id !== activeUser);
   contacts = contacts.filter((item) => item.userId !== activeUser);
   discardListed(threads[activeUser]);
   delete threads[activeUser];
@@ -703,13 +784,21 @@ function paintCall() {
   const name = callWith ? (contactName(callWith) || "Contact") : "";
   const status = $("msg-call-status");
   if (status) {
-    if (callPhase === "incoming") status.textContent = `${name} is calling`;
+    if (callPhase === "incoming") status.textContent = isGroup(callWith) ? `Call in ${name}` : `${name} is calling`;
     else if (callPhase === "outgoing") status.textContent = `Calling ${name}…`;
     else if (callPhase === "live") status.textContent = `Call with ${name} · ${callClockText()}${localStream ? "" : " · listening"}`;
     else status.textContent = "";
   }
-  if ($("msg-call-accept")) $("msg-call-accept").hidden = callPhase !== "incoming";
-  if ($("msg-call-decline")) $("msg-call-decline").hidden = callPhase !== "incoming";
+  const accept = $("msg-call-accept");
+  if (accept) {
+    accept.hidden = callPhase !== "incoming";
+    accept.textContent = isGroup(callWith) ? "Join" : "Answer";
+  }
+  const decline = $("msg-call-decline");
+  if (decline) {
+    decline.hidden = callPhase !== "incoming";
+    decline.textContent = isGroup(callWith) ? "Not now" : "Decline";
+  }
   if ($("msg-call-hangup")) $("msg-call-hangup").hidden = callPhase !== "outgoing" && callPhase !== "live";
   const mute = $("msg-call-mute");
   if (mute) {
@@ -745,12 +834,10 @@ function stopLocalAudio() {
   voiceShared = false;
   dropStream(stream);
   dropStream(screen);
+  clearAllCallAudio();
+  clearRemoteScreen();
   const audio = $("msg-call-audio");
   if (audio) audio.srcObject = null;
-  const video = $("msg-screen");
-  const wrap = $("msg-screen-wrap");
-  if (video) video.srcObject = null;
-  if (wrap) wrap.hidden = true;
   const picker = $("msg-share");
   if (picker) picker.hidden = true;
 }
@@ -758,15 +845,16 @@ function stopLocalAudio() {
 async function finishCall(notice) {
   const userId = callWith;
   const phase = callPhase;
+  const wireNotice = isGroup(userId) && notice === "hangup" ? "leave" : notice;
   callWith = "";
   callPhase = "";
   callStarted = 0;
   stopLocalAudio();
   paintCall();
   const callButton = $("msg-call");
-  if (callButton) callButton.hidden = !activeUser || !isContact(activeUser);
-  if (!userId || !phase || !notice) return;
-  await sendControl(userId, { kind: "call", phase: notice });
+  if (callButton) callButton.hidden = !activeUser || (!isContact(activeUser) && !isGroup(activeUser));
+  if (!userId || !phase || !wireNotice) return;
+  await sendCallNotice(userId, { kind: "call", phase: wireNotice });
 }
 
 async function openMicrophone() {
@@ -781,19 +869,12 @@ async function openMicrophone() {
   }
 }
 
-async function shareVoice(userId) {
+async function shareVoice(chatId) {
   if (!localStream) return true;
   if (voiceShared) return true;
-  for (const entry of deliveryRooms(userId)) {
-    try {
-      await entry.room.addStream(localStream, { target: userId, metadata: { type: "voice" } });
-      voiceShared = true;
-      return true;
-    } catch {
-      /* Another joined room may still reach them. */
-    }
-  }
-  return false;
+  const ok = await shareStream(chatId, localStream, "voice");
+  if (ok) voiceShared = true;
+  return ok;
 }
 
 function attachCallAudio(userId, stream, metadata) {
@@ -809,24 +890,19 @@ function attachCallAudio(userId, stream, metadata) {
       video.srcObject = stream;
       void video.play().catch(() => {});
     }
+    screenFrom = userId;
     if (wrap) wrap.hidden = false;
     const track = stream.getVideoTracks()[0];
     if (track && !endedTracks.has(track)) {
       endedTracks.add(track);
       track.addEventListener("ended", () => {
-        if (video.srcObject === stream) {
-          video.srcObject = null;
-          if (wrap) wrap.hidden = true;
-        }
+        if (video.srcObject === stream) clearRemoteScreen();
       });
     }
     return;
   }
   if (kind && kind !== "voice") return;
-  const audio = $("msg-call-audio");
-  if (!audio || audio.srcObject === stream) return;
-  audio.srcObject = stream;
-  void audio.play().catch(() => {});
+  playCallAudio(userId, stream);
   if (callPhase !== "live") {
     callPhase = "live";
     callStarted = callStarted || Date.now();
@@ -835,7 +911,7 @@ function attachCallAudio(userId, stream, metadata) {
 }
 
 async function startCall() {
-  if (!activeUser || !isContact(activeUser)) return;
+  if (!activeUser || (!isContact(activeUser) && !isGroup(activeUser))) return;
   if (recorder) {
     toast("Finish the voice message first.");
     return;
@@ -845,6 +921,17 @@ async function startCall() {
     return;
   }
   if (callPhase === "live" || callPhase === "outgoing") return;
+  if (isGroup(activeUser)) {
+    localStream = await openMicrophone();
+    callWith = activeUser;
+    callPhase = "live";
+    callStarted = Date.now();
+    paintCall();
+    if ($("msg-call")) $("msg-call").hidden = true;
+    await sendCallNotice(activeUser, { kind: "call", phase: "join" });
+    if (localStream) await shareVoice(activeUser);
+    return;
+  }
   if (!online.has(activeUser)) {
     toast("They need to be online for a voice chat.");
     return;
@@ -855,7 +942,7 @@ async function startCall() {
   callStarted = 0;
   paintCall();
   if ($("msg-call")) $("msg-call").hidden = true;
-  const sent = await sendMail(activeUser, { kind: "call", phase: "invite" }, 8000);
+  const sent = await sendCallNotice(activeUser, { kind: "call", phase: "invite" });
   if (!sent && callWith === activeUser && callPhase === "outgoing") {
     await finishCall("");
     toast("The call could not be started.");
@@ -865,13 +952,14 @@ async function startCall() {
 async function answerCall() {
   if (callPhase !== "incoming" || !callWith) return;
   const userId = callWith;
+  const joining = isGroup(userId);
   localStream = await openMicrophone();
   callPhase = "live";
   callStarted = Date.now();
   paintCall();
-  const sent = await sendMail(userId, { kind: "call", phase: "accept" }, 8000);
-  const shared = sent && await shareVoice(userId);
-  if ((!sent || !shared) && callWith === userId) {
+  const sent = await sendCallNotice(userId, { kind: "call", phase: joining ? "join" : "accept" });
+  const shared = await shareVoice(userId);
+  if ((!sent || !shared) && callWith === userId && !joining) {
     await finishCall("hangup");
     toast("The call could not be connected.");
   }
@@ -891,9 +979,11 @@ function hideSharePicker() {
 
 async function stopScreenShare() {
   const stream = screenStream;
+  const chatId = callWith;
   screenStream = null;
   dropStream(stream);
   paintCall();
+  if (stream && chatId) await sendCallNotice(chatId, { kind: "call", phase: "screen-stop" });
 }
 
 async function beginShare(sourceId) {
@@ -909,7 +999,14 @@ async function beginShare(sourceId) {
   }
   let stream = null;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: {
+        frameRate: { ideal: 30, max: 30 },
+        width: { ideal: 1920, max: 1920 },
+        height: { ideal: 1080, max: 1080 },
+      },
+      audio: false,
+    });
   } catch {
     stream = null;
   }
@@ -918,16 +1015,18 @@ async function beginShare(sourceId) {
     toast("The screen was not shared.");
     return;
   }
-  let shared = false;
-  for (const entry of deliveryRooms(callWith)) {
+  const trackTune = stream.getVideoTracks()[0];
+  if (trackTune) {
+    try { trackTune.contentHint = "motion"; } catch { /* Older runtimes ignore this. */ }
     try {
-      await entry.room.addStream(stream, { target: callWith, metadata: { type: "screen" } });
-      shared = true;
-      break;
-    } catch {
-      /* Another joined room may still reach them. */
-    }
+      await trackTune.applyConstraints({
+        frameRate: { ideal: 30, max: 30 },
+        width: { ideal: 1920, max: 1920 },
+        height: { ideal: 1080, max: 1080 },
+      });
+    } catch { /* The capture keeps the rate the system allows. */ }
   }
+  const shared = await shareStream(callWith, stream, "screen");
   if (!shared) {
     dropStream(stream);
     toast("The screen could not be shared.");
@@ -983,8 +1082,37 @@ async function toggleScreenShare() {
   panel.hidden = false;
 }
 
-async function handleCall(userId, payload) {
+async function handleCall(userId, payload, roomId) {
   const phase = payload?.phase;
+  const group = isGroup(roomId) ? roomId : "";
+  if (phase === "screen-stop") {
+    const chatId = group || userId;
+    if (callWith !== chatId) return;
+    if (!screenFrom || screenFrom === userId) clearRemoteScreen();
+    return;
+  }
+  if (group) {
+    if (phase === "join") {
+      if (callWith && callWith !== group && (callPhase === "live" || callPhase === "outgoing")) return;
+      if (callWith === group && callPhase === "live") {
+        if (localStream) await shareStreamTo(group, userId, localStream, "voice");
+        if (screenStream) await shareStreamTo(group, userId, screenStream, "screen");
+        return;
+      }
+      if (callPhase === "incoming" && callWith === group) return;
+      callWith = group;
+      callPhase = "incoming";
+      activeUser = group;
+      toast(`Call in ${savedName(group) || "the group"}.`);
+      render();
+      return;
+    }
+    if (phase === "leave" || phase === "hangup") {
+      clearRemoteAudio(userId);
+      if (screenFrom === userId) clearRemoteScreen();
+    }
+    return;
+  }
   if (phase !== "invite" && phase !== "accept" && phase !== "decline" && phase !== "hangup") return;
   if (!isContact(userId)) {
     if (phase === "invite") void sendControl(userId, { kind: "call", phase: "decline" });
@@ -1023,31 +1151,33 @@ async function handleCall(userId, payload) {
   if (phase === "hangup") await finishCall("");
 }
 
-function receiveMail(userId, payload) {
+function receiveMail(userId, payload, roomId) {
+  const threadId = isGroup(roomId) ? roomId : userId;
   if (!KEY_RE.test(userId) || userId === selfId || payload == null) return;
+  if (isGroup(roomId) && !groups.some((item) => item.id === roomId)) return;
   if (typeof Blob !== "undefined" && payload instanceof Blob) {
-    void payload.arrayBuffer().then((buffer) => acceptFile(userId, new Uint8Array(buffer)));
+    void payload.arrayBuffer().then((buffer) => acceptFile(threadId, new Uint8Array(buffer), isGroup(roomId) ? userId : ""));
     return;
   }
   if (toBytes(payload)) {
-    void acceptFile(userId, payload);
+    void acceptFile(threadId, payload, isGroup(roomId) ? userId : "");
     return;
   }
   if (typeof payload !== "object") return;
   if (payload.kind === "file-ack") {
-    markFileSent(userId, payload.id);
+    markFileSent(threadId, payload.id);
     return;
   }
   if (payload.kind === "vanish") {
-    storeVanish(userId, payload.ms, false);
+    storeVanish(threadId, payload.ms, false);
     return;
   }
   if (payload.kind === "call") {
-    void handleCall(userId, payload);
+    void handleCall(userId, payload, roomId);
     return;
   }
-  if (payload.vanishMs != null) storeVanish(userId, payload.vanishMs, false);
-  acceptMessage(userId, payload);
+  if (payload.vanishMs != null) storeVanish(threadId, payload.vanishMs, false);
+  acceptMessage(threadId, payload, isGroup(roomId) ? userId : "");
 }
 
 function deliveryRooms(userId) {
@@ -1077,6 +1207,117 @@ async function sendMail(userId, payload, timeoutMs) {
     }
   }
   return false;
+}
+
+function roomUsers(roomId) {
+  const entry = rooms.find((item) => item.id === roomId);
+  if (!entry) return [];
+  try {
+    return Object.keys(entry.room.getUsers() || {}).filter((id) => id !== selfId && KEY_RE.test(id));
+  } catch {
+    return [];
+  }
+}
+
+function chatOnline(id) {
+  if (isGroup(id)) return roomUsers(id).length > 0;
+  return online.has(id);
+}
+
+function chatEntries(chatId) {
+  if (isGroup(chatId)) return rooms.filter((item) => item.id === chatId);
+  return deliveryRooms(chatId);
+}
+
+function clearRemoteScreen() {
+  screenFrom = "";
+  const video = $("msg-screen");
+  const wrap = $("msg-screen-wrap");
+  if (video) video.srcObject = null;
+  if (wrap) wrap.hidden = true;
+}
+
+function clearRemoteAudio(userId) {
+  const audio = callAudios.get(userId);
+  if (!audio) return;
+  audio.srcObject = null;
+  audio.remove();
+  callAudios.delete(userId);
+}
+
+function clearAllCallAudio() {
+  for (const id of [...callAudios.keys()]) clearRemoteAudio(id);
+}
+
+function playCallAudio(userId, stream) {
+  let audio = callAudios.get(userId);
+  if (!audio) {
+    audio = document.createElement("audio");
+    audio.autoplay = true;
+    ($("msg-callbar") || document.body).append(audio);
+    callAudios.set(userId, audio);
+  }
+  if (audio.srcObject !== stream) {
+    audio.srcObject = stream;
+    void audio.play().catch(() => {});
+  }
+}
+
+async function raiseShareRate(entry) {
+  let peers = {};
+  try { peers = entry.room.getPeers() || {}; } catch { peers = {}; }
+  for (const info of Object.values(peers)) {
+    const connection = info && info.connection;
+    if (!connection || typeof connection.getSenders !== "function") continue;
+    for (const sender of connection.getSenders()) {
+      if (!sender.track || sender.track.kind !== "video") continue;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+        params.encodings[0].maxFramerate = 30;
+        await sender.setParameters(params);
+      } catch {
+        /* The browser keeps its own pace. */
+      }
+    }
+  }
+}
+
+async function shareStreamTo(chatId, userId, stream, type) {
+  for (const entry of chatEntries(chatId)) {
+    try {
+      await entry.room.addStream(stream, { target: userId, metadata: { type } });
+      if (type === "screen") await raiseShareRate(entry);
+      return true;
+    } catch {
+      /* Another joined room may still reach them. */
+    }
+  }
+  return false;
+}
+
+async function shareStream(chatId, stream, type) {
+  const targets = isGroup(chatId) ? roomUsers(chatId) : [chatId];
+  if (isGroup(chatId) && !targets.length) return true;
+  let shared = false;
+  for (const userId of targets) {
+    if (await shareStreamTo(chatId, userId, stream, type)) shared = true;
+  }
+  return shared;
+}
+
+async function sendCallNotice(chatId, payload, timeoutMs = 8000) {
+  if (isGroup(chatId)) {
+    const entry = rooms.find((item) => item.id === chatId);
+    if (!entry) return false;
+    try {
+      await entry.mail.send(payload, { signal: AbortSignal.timeout(timeoutMs) });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return sendMail(chatId, payload, timeoutMs);
 }
 
 async function sendControl(userId, payload) {
@@ -1121,13 +1362,13 @@ async function clearAllChats() {
   toast("All chats were cleared.");
 }
 
-function acceptMessage(userId, payload) {
-  if (!KEY_RE.test(userId) || userId === selfId) return;
+function acceptMessage(userId, payload, senderId) {
+  if (userId === selfId || (!KEY_RE.test(userId) && !isGroup(userId))) return;
   const item = cleanMessage({
     id: payload?.id,
     text: payload?.text,
     at: payload?.at,
-    from: "them",
+    from: isGroup(userId) && KEY_RE.test(senderId) ? senderId : "them",
     status: "in",
     expireAt: payload?.expireAt,
   });
@@ -1141,8 +1382,8 @@ function acceptMessage(userId, payload) {
   render();
 }
 
-async function acceptFile(userId, raw) {
-  if (!KEY_RE.test(userId) || userId === selfId) return;
+async function acceptFile(userId, raw, senderId) {
+  if (userId === selfId || (!KEY_RE.test(userId) && !isGroup(userId))) return;
   const decoded = decodeFilePayload(raw);
   if (!decoded) return;
   const media = cleanMediaKind(decoded.meta.media);
@@ -1153,7 +1394,7 @@ async function acceptFile(userId, raw) {
   if (!id) return;
   const list = threads[userId] || (threads[userId] = []);
   if (list.some((entry) => entry.id === id)) {
-    void sendControl(userId, { kind: "file-ack", id });
+    void sendCallNotice(userId, { kind: "file-ack", id });
     return;
   }
   const fileId = safeFileId(id);
@@ -1169,7 +1410,7 @@ async function acceptFile(userId, raw) {
     id,
     text: "",
     at: decoded.meta.at,
-    from: "them",
+    from: isGroup(userId) && KEY_RE.test(senderId) ? senderId : "them",
     status: "in",
     expireAt: decoded.meta.expireAt,
     media,
@@ -1184,7 +1425,7 @@ async function acceptFile(userId, raw) {
   }
   const current = threads[userId] || (threads[userId] = []);
   if (current.some((entry) => entry.id === item.id)) {
-    void sendControl(userId, { kind: "file-ack", id: item.id });
+    void sendCallNotice(userId, { kind: "file-ack", id: item.id });
     return;
   }
   current.push(item);
@@ -1192,7 +1433,7 @@ async function acceptFile(userId, raw) {
   if (!activeUser) activeUser = userId;
   remember();
   render();
-  void sendControl(userId, { kind: "file-ack", id: item.id });
+  void sendCallNotice(userId, { kind: "file-ack", id: item.id });
 }
 
 function refreshOnline() {
@@ -1219,7 +1460,11 @@ function scheduleRetry() {
     retryTimer = 0;
     refreshOnline();
     let again = false;
-    for (const userId of online) {
+    const waitingIds = new Set(online);
+    for (const group of groups) {
+      if (roomUsers(group.id).length) waitingIds.add(group.id);
+    }
+    for (const userId of waitingIds) {
       const waiting = (threads[userId] || []).some((item) => item.from === "me" && item.status === "waiting");
       if (!waiting) continue;
       again = true;
@@ -1236,13 +1481,19 @@ function queueDeliver(userId, item) {
 }
 
 async function deliver(userId, item) {
-  if (!deliveryRooms(userId).length) return false;
+  if (isGroup(userId)) {
+    if (!roomUsers(userId).length) {
+      item.status = "waiting";
+      scheduleRetry();
+      return false;
+    }
+  } else if (!deliveryRooms(userId).length) return false;
   try {
     if (item.media && item.fileId) {
       if (Date.now() - (handedAt.get(item.id) || 0) < 20000) return true;
       const bytes = toBytes(await window.hushDesktop?.readMessageFile(item.fileId));
       if (!bytes || !bytes.byteLength) return false;
-      const sent = await sendMail(userId, encodeFilePayload({
+      const sent = await sendCallNotice(userId, encodeFilePayload({
         id: item.id,
         media: item.media,
         mime: item.mime,
@@ -1260,7 +1511,7 @@ async function deliver(userId, item) {
       scheduleRetry();
       return true;
     }
-    const sent = await sendMail(userId, {
+    const sent = await sendCallNotice(userId, {
       id: item.id,
       text: item.text,
       at: item.at,
@@ -1324,7 +1575,7 @@ async function joinNetwork() {
     keyError = "";
     render();
   }
-  const ids = [selfId, ...contacts.map((item) => item.userId)];
+  const ids = [selfId, ...contacts.map((item) => item.userId), ...groups.map((item) => item.id)];
   for (const id of ids) {
     if (gen !== generation) return;
     const room = joinRoom({ appId: APP_ID, identity }, id);
@@ -1333,22 +1584,37 @@ async function joinNetwork() {
       if (gen !== generation || userId === selfId) return;
       networkProblem = false;
       online.add(userId);
+      if (isGroup(id) && callWith === id && callPhase === "live") {
+        void mail.send({ kind: "call", phase: "join" }, { target: userId }).catch(() => {});
+        if (localStream) void shareStreamTo(id, userId, localStream, "voice");
+        if (screenStream) void shareStreamTo(id, userId, screenStream, "screen");
+      }
       render();
       void flush(userId);
+      if (isGroup(id)) void flush(id);
     }, { replay: true });
-    room.onUserLeave(() => {
+    room.onUserLeave(({ userId }) => {
       if (gen !== generation) return;
       refreshOnline();
-      if (callWith && !online.has(callWith)) void finishCall("");
+      if (isGroup(id)) {
+        clearRemoteAudio(userId);
+        if (screenFrom === userId) clearRemoteScreen();
+      } else if (userId && callWith === userId && !online.has(userId)) void finishCall("");
       render();
     });
     room.onPeerStream((stream, context) => {
       if (gen !== generation) return;
-      attachCallAudio(context?.userId, stream, context?.metadata);
+      const speaker = context?.userId;
+      if (isGroup(id)) {
+        if (callWith !== id) return;
+        attachCallAudio(speaker, stream, context?.metadata);
+        return;
+      }
+      attachCallAudio(speaker, stream, context?.metadata);
     });
     mail.onMessage((payload, context) => {
       if (gen !== generation) return;
-      receiveMail(context.userId, payload);
+      receiveMail(context.userId, payload, id);
     });
     room.onError((error) => {
       if (gen !== generation) return;
@@ -1371,6 +1637,7 @@ export function openMailbox(data) {
   identity = null;
   selfId = "";
   contacts = Array.isArray(saved.contacts) ? saved.contacts.map(cleanContact).filter(Boolean).slice(0, MAX_CONTACTS) : [];
+  groups = Array.isArray(saved.groups) ? saved.groups.map(cleanGroup).filter(Boolean).slice(0, MAX_GROUPS) : [];
   threads = sanitizeThreads(saved.threads);
   labels = sanitizeLabels(saved.labels);
   vanish = sanitizeVanish(saved.vanish);
@@ -1422,6 +1689,7 @@ async function resetKey() {
       identity = next;
       selfId = next.userId;
       contacts = [];
+      groups = [];
       for (const list of Object.values(threads)) discardListed(list);
       threads = {};
       labels = {};
@@ -1450,7 +1718,7 @@ async function resetKey() {
 
 function sendActive(text) {
   const body = String(text || "").trim().slice(0, MAX_TEXT);
-  if (!activeUser || !isContact(activeUser) || !body) return;
+  if (!activeUser || (!isContact(activeUser) && !isGroup(activeUser)) || !body) return;
   const list = threads[activeUser] || (threads[activeUser] = []);
   const item = {
     id: crypto.randomUUID(),
@@ -1469,7 +1737,7 @@ function sendActive(text) {
 }
 
 async function sendMedia(userId, file, kind, mime, name) {
-  if (!KEY_RE.test(userId) || !isContact(userId)) return;
+  if ((!KEY_RE.test(userId) && !isGroup(userId)) || (!isContact(userId) && !isGroup(userId))) return;
   const media = cleanMediaKind(kind);
   const type = allowedMime(media, mime);
   if (!media || !type) {
@@ -1608,6 +1876,7 @@ export function wireMessages(notify, save, confirm, saveFile) {
       toast("Could not copy the key.");
     }
   });
+  $("msg-group")?.addEventListener("click", createGroup);
   $("msg-add-toggle")?.addEventListener("click", () => {
     const form = $("msg-add");
     if (!form) return;
@@ -1674,7 +1943,7 @@ export function wireMessages(notify, save, confirm, saveFile) {
     void answerCall();
   });
   $("msg-call-decline")?.addEventListener("click", () => {
-    void finishCall("decline");
+    void finishCall(isGroup(callWith) ? "" : "decline");
   });
   $("msg-call-hangup")?.addEventListener("click", () => {
     void finishCall("hangup");

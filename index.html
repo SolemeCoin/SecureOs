@@ -273,12 +273,15 @@
         <div class="msg-side-head">
           <div>
             <strong>Messages</strong>
-            <p>Encrypted between the two apps</p>
+            <p>Encrypted between the apps in the chat</p>
           </div>
-          <button id="msg-add-toggle" class="msg-chip" type="button">Add</button>
+          <div class="msg-side-actions">
+            <button id="msg-group" class="msg-chip" type="button">Group</button>
+            <button id="msg-add-toggle" class="msg-chip" type="button">Add</button>
+          </div>
         </div>
         <form id="msg-add" class="msg-add" hidden>
-          <input id="msg-key" type="text" placeholder="Their key" autocomplete="off" spellcheck="false">
+          <input id="msg-key" type="text" placeholder="Their key or a group key" autocomplete="off" spellcheck="false">
           <input id="msg-name" type="text" placeholder="Name" autocomplete="off" maxlength="40">
           <button class="primary" type="submit">Add contact</button>
         </form>
