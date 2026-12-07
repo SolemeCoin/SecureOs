@@ -297,6 +297,7 @@
             </div>
           </div>
           <div class="msg-head-actions">
+            <button id="msg-call" class="msg-chip" type="button" hidden>Call</button>
             <button id="msg-save-contact" class="msg-chip" type="button" hidden>Add contact</button>
             <button id="msg-clear" class="msg-chip" type="button" hidden>Clear chat</button>
             <button id="msg-remove" class="msg-chip" type="button" hidden>Remove</button>
@@ -332,6 +333,15 @@
       </section>
     </div>
     <input id="file-input" type="file" accept="image/*,video/*,.mkv,.mov,.m4v,.avi,.webm,.mp4" multiple hidden>
+  </div>
+
+  <div id="msg-callbar" class="msg-callbar" hidden>
+    <p id="msg-call-status"></p>
+    <button id="msg-call-accept" class="msg-chip" type="button" hidden>Answer</button>
+    <button id="msg-call-mute" class="msg-chip" type="button" hidden>Mute</button>
+    <button id="msg-call-decline" class="msg-chip" type="button" hidden>Decline</button>
+    <button id="msg-call-hangup" class="msg-chip" type="button" hidden>Hang up</button>
+    <audio id="msg-call-audio" autoplay></audio>
   </div>
 
   <div id="settings" class="modal" hidden>

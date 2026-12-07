@@ -931,7 +931,26 @@ input:focus, select:focus, button:focus-visible {
   border-color: transparent;
   font-weight: 600;
 }
-#msg-reset, #msg-clear-all, #msg-clear { color: var(--danger); border-color: rgba(255, 123, 123, 0.35); }
+#msg-reset, #msg-clear-all, #msg-clear, #msg-call-decline, #msg-call-hangup { color: var(--danger); border-color: rgba(255, 123, 123, 0.35); }
+.msg-callbar {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 40;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  background: #1c2630;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
+}
+.msg-callbar[hidden] { display: none; }
+.msg-callbar p { margin: 0; white-space: nowrap; }
+#msg-call-audio { display: none; }
 .msg-vanish {
   display: flex;
   flex-wrap: wrap;

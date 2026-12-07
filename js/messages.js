@@ -39,6 +39,13 @@ let recordTimer = 0;
 const fileUrls = new Map();
 const fileLoads = new Map();
 const handedAt = new Map();
+let callWith = "";
+let callPhase = "";
+let callStarted = 0;
+let callClock = 0;
+let localStream = null;
+let callMuted = false;
+let voiceShared = false;
 
 function enqueueNet(task) {
   const run = netTask.then(task, task);
@@ -336,6 +343,8 @@ function render() {
     if ($("msg-clear")) $("msg-clear").hidden = true;
     if ($("msg-vanish")) $("msg-vanish").hidden = true;
     if (compose) compose.hidden = true;
+    if ($("msg-call")) $("msg-call").hidden = true;
+    paintCall();
     return;
   }
   if (rename) rename.hidden = false;
@@ -358,6 +367,9 @@ function render() {
   if ($("msg-clear")) $("msg-clear").hidden = false;
   fillVanish(activeUser);
   if (compose) compose.hidden = !isContact(activeUser);
+  const callButton = $("msg-call");
+  if (callButton) callButton.hidden = !isContact(activeUser) || (callWith === activeUser && Boolean(callPhase));
+  paintCall();
   const voice = $("msg-voice");
   if (voice) {
     voice.classList.toggle("is-recording", Boolean(recorder));
@@ -666,6 +678,7 @@ function addContact(userId, name) {
 
 function removeActive() {
   if (!activeUser) return;
+  if (callWith === activeUser) void finishCall("hangup");
   contacts = contacts.filter((item) => item.userId !== activeUser);
   discardListed(threads[activeUser]);
   delete threads[activeUser];
@@ -673,6 +686,211 @@ function removeActive() {
   remember();
   render();
   void connect();
+}
+
+function callClockText() {
+  const seconds = Math.max(0, Math.floor((Date.now() - callStarted) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function paintCall() {
+  const bar = $("msg-callbar");
+  if (!bar) return;
+  bar.hidden = !(callWith && callPhase);
+  const name = callWith ? (contactName(callWith) || "Contact") : "";
+  const status = $("msg-call-status");
+  if (status) {
+    if (callPhase === "incoming") status.textContent = `${name} is calling`;
+    else if (callPhase === "outgoing") status.textContent = `Calling ${name}…`;
+    else if (callPhase === "live") status.textContent = `Voice chat with ${name} · ${callClockText()}`;
+    else status.textContent = "";
+  }
+  if ($("msg-call-accept")) $("msg-call-accept").hidden = callPhase !== "incoming";
+  if ($("msg-call-decline")) $("msg-call-decline").hidden = callPhase !== "incoming";
+  if ($("msg-call-hangup")) $("msg-call-hangup").hidden = callPhase !== "outgoing" && callPhase !== "live";
+  const mute = $("msg-call-mute");
+  if (mute) {
+    mute.hidden = callPhase !== "live";
+    mute.textContent = callMuted ? "Unmute" : "Mute";
+  }
+  if (callPhase === "live" && !callClock) callClock = window.setInterval(paintCall, 1000);
+  if (callPhase !== "live" && callClock) {
+    clearInterval(callClock);
+    callClock = 0;
+  }
+}
+
+function stopLocalAudio() {
+  const stream = localStream;
+  localStream = null;
+  callMuted = false;
+  voiceShared = false;
+  if (stream) {
+    for (const entry of rooms) {
+      try { entry.room.removeStream(stream); } catch { /* The room may already be gone. */ }
+    }
+    for (const track of stream.getTracks()) track.stop();
+  }
+  const audio = $("msg-call-audio");
+  if (audio) audio.srcObject = null;
+}
+
+async function finishCall(notice) {
+  const userId = callWith;
+  const phase = callPhase;
+  callWith = "";
+  callPhase = "";
+  callStarted = 0;
+  stopLocalAudio();
+  paintCall();
+  const callButton = $("msg-call");
+  if (callButton) callButton.hidden = !activeUser || !isContact(activeUser);
+  if (!userId || !phase || !notice) return;
+  await sendControl(userId, { kind: "call", phase: notice });
+}
+
+async function openMicrophone() {
+  if (!navigator.mediaDevices?.getUserMedia) return null;
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function shareVoice(userId) {
+  if (!localStream) return false;
+  if (voiceShared) return true;
+  for (const entry of deliveryRooms(userId)) {
+    try {
+      await entry.room.addStream(localStream, { target: userId, metadata: { type: "voice" } });
+      voiceShared = true;
+      return true;
+    } catch {
+      /* Another joined room may still reach them. */
+    }
+  }
+  return false;
+}
+
+function attachCallAudio(userId, stream, metadata) {
+  if (!KEY_RE.test(String(userId || "")) || userId !== callWith) return;
+  if (callPhase !== "live" && callPhase !== "outgoing") return;
+  if (metadata && typeof metadata === "object" && metadata.type && metadata.type !== "voice") return;
+  const audio = $("msg-call-audio");
+  if (!audio || audio.srcObject === stream) return;
+  audio.srcObject = stream;
+  void audio.play().catch(() => {});
+  if (callPhase !== "live") {
+    callPhase = "live";
+    callStarted = callStarted || Date.now();
+    paintCall();
+  }
+}
+
+async function startCall() {
+  if (!activeUser || !isContact(activeUser)) return;
+  if (recorder) {
+    toast("Finish the voice message first.");
+    return;
+  }
+  if (callWith && callWith !== activeUser) {
+    toast("Hang up the current call first.");
+    return;
+  }
+  if (callPhase === "live" || callPhase === "outgoing") return;
+  if (!online.has(activeUser)) {
+    toast("They need to be online for a voice chat.");
+    return;
+  }
+  const stream = await openMicrophone();
+  if (!stream) {
+    toast("The microphone could not be used.");
+    return;
+  }
+  localStream = stream;
+  callWith = activeUser;
+  callPhase = "outgoing";
+  callStarted = 0;
+  paintCall();
+  if ($("msg-call")) $("msg-call").hidden = true;
+  const sent = await sendMail(activeUser, { kind: "call", phase: "invite" }, 8000);
+  if (!sent && callWith === activeUser && callPhase === "outgoing") {
+    await finishCall("");
+    toast("The call could not be started.");
+  }
+}
+
+async function answerCall() {
+  if (callPhase !== "incoming" || !callWith) return;
+  const userId = callWith;
+  const stream = await openMicrophone();
+  if (!stream) {
+    toast("The microphone could not be used.");
+    await finishCall("decline");
+    return;
+  }
+  localStream = stream;
+  callPhase = "live";
+  callStarted = Date.now();
+  paintCall();
+  const sent = await sendMail(userId, { kind: "call", phase: "accept" }, 8000);
+  const shared = sent && await shareVoice(userId);
+  if ((!sent || !shared) && callWith === userId) {
+    await finishCall("hangup");
+    toast("The call could not be connected.");
+  }
+}
+
+function toggleCallMute() {
+  if (!localStream) return;
+  callMuted = !callMuted;
+  for (const track of localStream.getAudioTracks()) track.enabled = !callMuted;
+  paintCall();
+}
+
+async function handleCall(userId, payload) {
+  const phase = payload?.phase;
+  if (phase !== "invite" && phase !== "accept" && phase !== "decline" && phase !== "hangup") return;
+  if (!isContact(userId)) {
+    if (phase === "invite") void sendControl(userId, { kind: "call", phase: "decline" });
+    return;
+  }
+  if (phase === "invite") {
+    if (callWith && callWith !== userId) {
+      void sendControl(userId, { kind: "call", phase: "decline" });
+      return;
+    }
+    if (callPhase === "live" || callPhase === "outgoing" || callPhase === "incoming") return;
+    callWith = userId;
+    callPhase = "incoming";
+    activeUser = userId;
+    toast(`${contactName(userId) || "Someone"} is calling.`);
+    render();
+    return;
+  }
+  if (userId !== callWith) return;
+  if (phase === "accept" && callPhase === "outgoing") {
+    callPhase = "live";
+    callStarted = Date.now();
+    paintCall();
+    const shared = await shareVoice(userId);
+    if (!shared && callWith === userId) {
+      await finishCall("hangup");
+      toast("The call could not be connected.");
+    }
+    return;
+  }
+  if (phase === "decline") {
+    await finishCall("");
+    toast("The call was declined.");
+    return;
+  }
+  if (phase === "hangup") await finishCall("");
 }
 
 function receiveMail(userId, payload) {
@@ -692,6 +910,10 @@ function receiveMail(userId, payload) {
   }
   if (payload.kind === "vanish") {
     storeVanish(userId, payload.ms, false);
+    return;
+  }
+  if (payload.kind === "call") {
+    void handleCall(userId, payload);
     return;
   }
   if (payload.vanishMs != null) storeVanish(userId, payload.vanishMs, false);
@@ -939,6 +1161,7 @@ async function flush(userId) {
 }
 
 async function leaveRooms() {
+  if (callWith) await finishCall("hangup");
   const current = rooms;
   rooms = [];
   online.clear();
@@ -986,7 +1209,12 @@ async function joinNetwork() {
     room.onUserLeave(() => {
       if (gen !== generation) return;
       refreshOnline();
+      if (callWith && !online.has(callWith)) void finishCall("");
       render();
+    });
+    room.onPeerStream((stream, context) => {
+      if (gen !== generation) return;
+      attachCallAudio(context?.userId, stream, context?.metadata);
     });
     mail.onMessage((payload, context) => {
       if (gen !== generation) return;
@@ -1309,6 +1537,19 @@ export function wireMessages(notify, save, confirm, saveFile) {
       $("msg-compose").requestSubmit();
     }
   });
+  $("msg-call")?.addEventListener("click", () => {
+    void startCall();
+  });
+  $("msg-call-accept")?.addEventListener("click", () => {
+    void answerCall();
+  });
+  $("msg-call-decline")?.addEventListener("click", () => {
+    void finishCall("decline");
+  });
+  $("msg-call-hangup")?.addEventListener("click", () => {
+    void finishCall("hangup");
+  });
+  $("msg-call-mute")?.addEventListener("click", toggleCallMute);
   $("msg-voice")?.addEventListener("click", () => {
     void toggleVoice();
   });
