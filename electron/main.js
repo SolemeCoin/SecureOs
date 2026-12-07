@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, protocol, session, net, ipcMain, shell, clipboard, webContents } = require("electron");
+const { app, BrowserWindow, Menu, dialog, protocol, session, net, ipcMain, shell, clipboard, webContents, desktopCapturer } = require("electron");
 const { spawnSync } = require("child_process");
 const https = require("https");
 const fs = require("fs");
@@ -869,6 +869,37 @@ ipcMain.handle("close-popups", () => {
 function fromApp(event) {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
 }
+
+let shareSourceId = "";
+let shareSourceTimer = 0;
+
+function shareSourceOk(id) {
+  return typeof id === "string" && /^(screen|window):[0-9:]+$/.test(id) && id.length <= 64;
+}
+
+ipcMain.handle("list-share-sources", async (event) => {
+  if (!fromApp(event)) return [];
+  const sources = await desktopCapturer.getSources({
+    types: ["screen", "window"],
+    thumbnailSize: { width: 280, height: 158 },
+    fetchWindowIcons: false,
+  });
+  return sources.slice(0, 24).flatMap((source) => {
+    if (!shareSourceOk(source.id)) return [];
+    const image = source.thumbnail && !source.thumbnail.isEmpty() ? source.thumbnail.toDataURL() : "";
+    return [{ id: source.id, name: String(source.name || "Screen").slice(0, 80), image }];
+  });
+});
+
+ipcMain.handle("choose-share-source", (event, id) => {
+  if (!fromApp(event) || !shareSourceOk(id)) return false;
+  shareSourceId = id;
+  clearTimeout(shareSourceTimer);
+  shareSourceTimer = setTimeout(() => {
+    shareSourceId = "";
+  }, 15000);
+  return true;
+});
 
 function cookieUrl(cookie) {
   const domain = String(cookie.domain || "").replace(/^\./, "");
@@ -1748,10 +1779,26 @@ if (!singleInstance) {
         "https://dns10.quad9.net/dns-query",
       ],
     });
-    const appPermissions = new Set(["media", "clipboard-sanitized-write", "clipboard-read"]);
+    const appPermissions = new Set(["media", "display-capture", "clipboard-sanitized-write", "clipboard-read"]);
     session.defaultSession.setPermissionCheckHandler((_contents, permission) => appPermissions.has(permission));
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => {
       callback(appPermissions.has(permission));
+    });
+    session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+      const chosen = shareSourceId;
+      shareSourceId = "";
+      clearTimeout(shareSourceTimer);
+      if (!chosen) {
+        callback({});
+        return;
+      }
+      try {
+        const sources = await desktopCapturer.getSources({ types: ["screen", "window"] });
+        const source = sources.find((item) => item.id === chosen);
+        callback(source ? { video: source } : {});
+      } catch {
+        callback({});
+      }
     });
     browserSeal.prepareStorage();
     protocol.handle("hush", serveApp);

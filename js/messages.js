@@ -44,6 +44,8 @@ let callPhase = "";
 let callStarted = 0;
 let callClock = 0;
 let localStream = null;
+let screenStream = null;
+const endedTracks = new WeakSet();
 let callMuted = false;
 let voiceShared = false;
 
@@ -703,7 +705,7 @@ function paintCall() {
   if (status) {
     if (callPhase === "incoming") status.textContent = `${name} is calling`;
     else if (callPhase === "outgoing") status.textContent = `Calling ${name}…`;
-    else if (callPhase === "live") status.textContent = `Voice chat with ${name} · ${callClockText()}`;
+    else if (callPhase === "live") status.textContent = `Call with ${name} · ${callClockText()}${localStream ? "" : " · listening"}`;
     else status.textContent = "";
   }
   if ($("msg-call-accept")) $("msg-call-accept").hidden = callPhase !== "incoming";
@@ -711,8 +713,13 @@ function paintCall() {
   if ($("msg-call-hangup")) $("msg-call-hangup").hidden = callPhase !== "outgoing" && callPhase !== "live";
   const mute = $("msg-call-mute");
   if (mute) {
-    mute.hidden = callPhase !== "live";
+    mute.hidden = callPhase !== "live" || !localStream;
     mute.textContent = callMuted ? "Unmute" : "Mute";
+  }
+  const share = $("msg-call-share");
+  if (share) {
+    share.hidden = callPhase !== "live";
+    share.textContent = screenStream ? "Stop sharing" : "Share screen";
   }
   if (callPhase === "live" && !callClock) callClock = window.setInterval(paintCall, 1000);
   if (callPhase !== "live" && callClock) {
@@ -721,19 +728,31 @@ function paintCall() {
   }
 }
 
+function dropStream(stream) {
+  if (!stream) return;
+  for (const entry of rooms) {
+    try { entry.room.removeStream(stream); } catch { /* The room may already be gone. */ }
+  }
+  for (const track of stream.getTracks()) track.stop();
+}
+
 function stopLocalAudio() {
   const stream = localStream;
+  const screen = screenStream;
   localStream = null;
+  screenStream = null;
   callMuted = false;
   voiceShared = false;
-  if (stream) {
-    for (const entry of rooms) {
-      try { entry.room.removeStream(stream); } catch { /* The room may already be gone. */ }
-    }
-    for (const track of stream.getTracks()) track.stop();
-  }
+  dropStream(stream);
+  dropStream(screen);
   const audio = $("msg-call-audio");
   if (audio) audio.srcObject = null;
+  const video = $("msg-screen");
+  const wrap = $("msg-screen-wrap");
+  if (video) video.srcObject = null;
+  if (wrap) wrap.hidden = true;
+  const picker = $("msg-share");
+  if (picker) picker.hidden = true;
 }
 
 async function finishCall(notice) {
@@ -763,7 +782,7 @@ async function openMicrophone() {
 }
 
 async function shareVoice(userId) {
-  if (!localStream) return false;
+  if (!localStream) return true;
   if (voiceShared) return true;
   for (const entry of deliveryRooms(userId)) {
     try {
@@ -780,7 +799,30 @@ async function shareVoice(userId) {
 function attachCallAudio(userId, stream, metadata) {
   if (!KEY_RE.test(String(userId || "")) || userId !== callWith) return;
   if (callPhase !== "live" && callPhase !== "outgoing") return;
-  if (metadata && typeof metadata === "object" && metadata.type && metadata.type !== "voice") return;
+  const kind = metadata && typeof metadata === "object" ? metadata.type : "";
+  const hasVideo = stream.getVideoTracks().some((track) => track.readyState === "live");
+  if (kind === "screen" || (hasVideo && kind !== "voice")) {
+    const video = $("msg-screen");
+    const wrap = $("msg-screen-wrap");
+    if (!video) return;
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+      void video.play().catch(() => {});
+    }
+    if (wrap) wrap.hidden = false;
+    const track = stream.getVideoTracks()[0];
+    if (track && !endedTracks.has(track)) {
+      endedTracks.add(track);
+      track.addEventListener("ended", () => {
+        if (video.srcObject === stream) {
+          video.srcObject = null;
+          if (wrap) wrap.hidden = true;
+        }
+      });
+    }
+    return;
+  }
+  if (kind && kind !== "voice") return;
   const audio = $("msg-call-audio");
   if (!audio || audio.srcObject === stream) return;
   audio.srcObject = stream;
@@ -807,12 +849,7 @@ async function startCall() {
     toast("They need to be online for a voice chat.");
     return;
   }
-  const stream = await openMicrophone();
-  if (!stream) {
-    toast("The microphone could not be used.");
-    return;
-  }
-  localStream = stream;
+  localStream = await openMicrophone();
   callWith = activeUser;
   callPhase = "outgoing";
   callStarted = 0;
@@ -828,13 +865,7 @@ async function startCall() {
 async function answerCall() {
   if (callPhase !== "incoming" || !callWith) return;
   const userId = callWith;
-  const stream = await openMicrophone();
-  if (!stream) {
-    toast("The microphone could not be used.");
-    await finishCall("decline");
-    return;
-  }
-  localStream = stream;
+  localStream = await openMicrophone();
   callPhase = "live";
   callStarted = Date.now();
   paintCall();
@@ -851,6 +882,105 @@ function toggleCallMute() {
   callMuted = !callMuted;
   for (const track of localStream.getAudioTracks()) track.enabled = !callMuted;
   paintCall();
+}
+
+function hideSharePicker() {
+  const picker = $("msg-share");
+  if (picker) picker.hidden = true;
+}
+
+async function stopScreenShare() {
+  const stream = screenStream;
+  screenStream = null;
+  dropStream(stream);
+  paintCall();
+}
+
+async function beginShare(sourceId) {
+  if (callPhase !== "live" || !callWith) return;
+  if (!window.hushDesktop?.chooseShareSource || !navigator.mediaDevices?.getDisplayMedia) {
+    toast("This computer cannot share a screen.");
+    return;
+  }
+  const chosen = await window.hushDesktop.chooseShareSource(sourceId);
+  if (!chosen) {
+    toast("That screen could not be shared.");
+    return;
+  }
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  } catch {
+    stream = null;
+  }
+  if (!stream || callPhase !== "live" || !callWith) {
+    if (stream) dropStream(stream);
+    toast("The screen was not shared.");
+    return;
+  }
+  let shared = false;
+  for (const entry of deliveryRooms(callWith)) {
+    try {
+      await entry.room.addStream(stream, { target: callWith, metadata: { type: "screen" } });
+      shared = true;
+      break;
+    } catch {
+      /* Another joined room may still reach them. */
+    }
+  }
+  if (!shared) {
+    dropStream(stream);
+    toast("The screen could not be shared.");
+    return;
+  }
+  if (screenStream) dropStream(screenStream);
+  screenStream = stream;
+  const track = stream.getVideoTracks()[0];
+  if (track) track.addEventListener("ended", () => {
+    if (screenStream === stream) void stopScreenShare();
+  });
+  paintCall();
+}
+
+async function toggleScreenShare() {
+  if (callPhase !== "live" || !callWith) return;
+  if (screenStream) {
+    await stopScreenShare();
+    return;
+  }
+  if (!window.hushDesktop?.listShareSources) {
+    toast("This computer cannot share a screen.");
+    return;
+  }
+  const sources = await window.hushDesktop.listShareSources();
+  const list = Array.isArray(sources) ? sources.filter((item) => item && /^(screen|window):[0-9:]+$/.test(item.id)) : [];
+  const host = $("msg-share-list");
+  const panel = $("msg-share");
+  if (!list.length || !host || !panel) {
+    toast("No screen is available to share.");
+    return;
+  }
+  host.replaceChildren();
+  for (const source of list) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "msg-share-item";
+    if (typeof source.image === "string" && source.image.startsWith("data:image/")) {
+      const img = document.createElement("img");
+      img.alt = "";
+      img.src = source.image;
+      button.append(img);
+    }
+    const label = document.createElement("span");
+    label.textContent = String(source.name || "Screen").slice(0, 80);
+    button.append(label);
+    button.addEventListener("click", () => {
+      hideSharePicker();
+      void beginShare(source.id);
+    });
+    host.append(button);
+  }
+  panel.hidden = false;
 }
 
 async function handleCall(userId, payload) {
@@ -1550,6 +1680,10 @@ export function wireMessages(notify, save, confirm, saveFile) {
     void finishCall("hangup");
   });
   $("msg-call-mute")?.addEventListener("click", toggleCallMute);
+  $("msg-call-share")?.addEventListener("click", () => {
+    void toggleScreenShare();
+  });
+  $("msg-share-close")?.addEventListener("click", hideSharePicker);
   $("msg-voice")?.addEventListener("click", () => {
     void toggleVoice();
   });

@@ -339,9 +339,22 @@
     <p id="msg-call-status"></p>
     <button id="msg-call-accept" class="msg-chip" type="button" hidden>Answer</button>
     <button id="msg-call-mute" class="msg-chip" type="button" hidden>Mute</button>
+    <button id="msg-call-share" class="msg-chip" type="button" hidden>Share screen</button>
     <button id="msg-call-decline" class="msg-chip" type="button" hidden>Decline</button>
     <button id="msg-call-hangup" class="msg-chip" type="button" hidden>Hang up</button>
     <audio id="msg-call-audio" autoplay></audio>
+  </div>
+  <div id="msg-screen-wrap" class="msg-screen-wrap" hidden>
+    <video id="msg-screen" autoplay playsinline></video>
+  </div>
+  <div id="msg-share" class="msg-share" hidden>
+    <div class="msg-share-card">
+      <header>
+        <strong>Share a screen</strong>
+        <button id="msg-share-close" class="msg-chip" type="button">Close</button>
+      </header>
+      <div id="msg-share-list" class="msg-share-list"></div>
+    </div>
   </div>
 
   <div id="settings" class="modal" hidden>

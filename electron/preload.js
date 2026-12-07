@@ -153,6 +153,12 @@ contextBridge.exposeInMainWorld("hushDesktop", {
   toggleFullScreen() {
     return ipcRenderer.invoke("toggle-full-screen");
   },
+  listShareSources() {
+    return ipcRenderer.invoke("list-share-sources");
+  },
+  chooseShareSource(id) {
+    return ipcRenderer.invoke("choose-share-source", id);
+  },
   onMediaAction(callback) {
     if (typeof callback !== "function") return () => {};
     const listener = (_event, payload) => callback(payload);
